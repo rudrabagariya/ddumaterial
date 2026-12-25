@@ -96,21 +96,21 @@ if (driveMatch && driveMatch[1]) {
               <a href={`/folder/${crumb.id}`} style="color: var(--text-muted); text-decoration: none;" class="hover:text-white">{crumb.name}</a>
             </li>
           ))}
-          <li class="flex items-center gap-2">
+          <li class="flex items-center gap-2" style="min-width: 0;">
             <span>/</span>
-            <span class="font-medium" style="color: var(--text-primary); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px;">{file.name}</span>
+            <span class="font-medium" style="color: var(--text-primary); font-weight: 600; overflow-wrap: anywhere;">{file.name}</span>
           </li>
         </ol>
       </nav>
       
-      <div class="flex items-center justify-between gap-4 mb-4 flex-wrap">
-        <div style="min-width: 0; flex: 1;">
-          <h1 class="h2 text-gradient" style="margin: 0; word-break: break-word;">{file.name}</h1>
+      <div class="view-header-row mb-4">
+        <div style="flex: 1 1 260px; min-width: 0;">
+          <h1 class="h2 text-gradient" style="margin: 0; overflow-wrap: anywhere;">{file.name}</h1>
           {file.contributorName && (
-            <span class="badge mt-2" style="margin-top: 0.4rem;">Contributed by {file.contributorName}</span>
+            <span class="badge mt-2" style="display: inline-block;">Contributed by {file.contributorName}</span>
           )}
         </div>
-        <div class="flex gap-2">
+        <div class="flex gap-2 view-header-actions">
           <button id="fullscreen-btn" class="btn btn-outline" style="padding: 0.5rem 1rem;">
             ⛶ Full Screen
           </button>
@@ -122,6 +122,24 @@ if (driveMatch && driveMatch[1]) {
     </div>
 
     <style>
+      .view-header-row {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 1rem;
+        flex-wrap: wrap;
+      }
+      .view-header-actions {
+        flex-shrink: 0;
+      }
+      @media (max-width: 640px) {
+        .view-header-actions {
+          width: 100%;
+        }
+        .view-header-actions > * {
+          flex: 1;
+        }
+      }
       .pdf-viewer-box {
         padding: 0.5rem;
         height: 82vh;
@@ -166,10 +184,10 @@ if (driveMatch && driveMatch[1]) {
       <h3 class="h3 mb-6" style="border-bottom: 1px solid var(--border-color); padding-bottom: 0.5rem;">Community Discussion</h3>
       
       {user ? (
-        <form method="POST" class="glass-panel mb-8" style="background: var(--bg-secondary); padding: 1.5rem; border-radius: 8px;">
-          <div class="flex gap-4">
-            <img src={user.avatarUrl} style="width: 40px; height: 40px; border-radius: 50%;" />
-            <div style="flex: 1;">
+        <form method="POST" class="glass-panel mb-8" style="background: var(--bg-secondary); padding: 1rem; border-radius: 8px;">
+          <div class="flex gap-3 items-start">
+            <img src={user.avatarUrl} style="width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;" />
+            <div style="flex: 1; min-width: 0;">
               <textarea name="content" required placeholder="Ask a question or share a note about this file..." style="width: 100%; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; resize: vertical; min-height: 80px; font-family: inherit; font-size: 0.95rem; background: var(--bg-primary); color: var(--text-primary);"></textarea>
               <button type="submit" class="btn btn-primary mt-2">Post Comment</button>
             </div>
@@ -184,14 +202,14 @@ if (driveMatch && driveMatch[1]) {
 
       <div class="comments-list flex flex-col gap-4">
         {comments.map((comment: any) => (
-          <div class="glass-panel flex gap-4" style="background: var(--bg-secondary); padding: 1rem; border-radius: 8px;">
-            <img src={comment.userAvatar} style="width: 40px; height: 40px; border-radius: 50%;" />
-            <div>
-              <div class="flex items-center gap-2 mb-1">
+          <div class="glass-panel flex gap-3 items-start" style="background: var(--bg-secondary); padding: 1rem; border-radius: 8px;">
+            <img src={comment.userAvatar} style="width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;" />
+            <div style="flex: 1; min-width: 0;">
+              <div class="flex items-center gap-2 mb-1 flex-wrap">
                 <span style="font-weight: 500; color: var(--text-primary);">{comment.userName}</span>
                 <span style="font-size: 0.8rem; color: var(--text-muted);">{new Date(comment.createdAt).toLocaleDateString()}</span>
               </div>
-              <p style="color: var(--text-primary); white-space: pre-wrap;">{comment.content}</p>
+              <p style="color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere;">{comment.content}</p>
             </div>
           </div>
         ))}

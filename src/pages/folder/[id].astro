@@ -60,7 +60,7 @@ const getDownloadUrl = (url: string | null) => {
             <li class="flex items-center gap-2">
               <span>/</span>
               {index === breadcrumbs.length - 1 ? (
-                <span class="font-medium" style="color: var(--text-primary); font-weight: 600;">{crumb.name}</span>
+                <span class="font-medium" style="color: var(--text-primary); font-weight: 600; overflow-wrap: anywhere;">{crumb.name}</span>
               ) : (
                 <a href={`/folder/${crumb.id}`} style="color: var(--text-muted); text-decoration: none;">{crumb.name}</a>
               )}
