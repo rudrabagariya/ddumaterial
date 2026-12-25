@@ -7,7 +7,7 @@ import { desc, eq } from 'drizzle-orm';
 import { env } from 'cloudflare:workers';
 
 const user = Astro.locals.user;
-const folders = await getAllFolders(env.DB as any);
+const folders = user ? await getAllFolders(env.DB as any) : [];
 const fallback = isFallbackMode();
 
 const folderMap = new Map(folders.map(f => [f.id, f]));

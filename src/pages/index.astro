@@ -1,6 +1,6 @@
 ---
 import Layout from '../layouts/Layout.astro';
-import { getRootFolders, getNodeById, isFallbackMode } from '../lib/files';
+import { getRootFolders, getNodesByIds, isFallbackMode } from '../lib/files';
 import { drizzle } from 'drizzle-orm/d1';
 import { recentlyViewedTable } from '../db/schema';
 import { desc, eq } from 'drizzle-orm';
@@ -25,10 +25,7 @@ if (user) {
       .limit(4)
       .all();
       
-    const files = await Promise.all(
-      history.map(h => getNodeById(env.DB as any, h.fileId))
-    );
-    recentFiles = files.filter(Boolean);
+    recentFiles = await getNodesByIds(env.DB as any, history.map(h => h.fileId));
   } catch { /* D1 unavailable, skip recently viewed */ }
 }
 const defaultAvatar = user ? `https://ui-avatars.com/api/?name=${encodeURIComponent(user.name)}&background=4285f4&color=fff&size=128` : '';

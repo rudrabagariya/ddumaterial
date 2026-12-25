@@ -5,7 +5,7 @@
  */
 import { drizzle } from 'drizzle-orm/d1';
 import { filesTable } from '../db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import materialsJson from '../data/materials.json';
 
 export type FileNode = {
@@ -25,20 +25,30 @@ let _fallbackMode = false;
 export function setFallbackMode(val: boolean) { _fallbackMode = val; }
 export function isFallbackMode() { return _fallbackMode; }
 
-// Build a flat array from materials.json (done once at startup, zero cost)
-const flatJsonNodes: FileNode[] = Object.values(materialsJson)
-  .flat()
-  .map((n: any) => ({
-    id: n.id,
-    type: n.type,
-    name: n.name,
-    parent: n.parent,
-    url: n.url || null,
-    size: n.size || null,
-    mimeType: n.mimeType || null,
-    contributorName: n.contributorName || null,
-    addedAt: 0
-  }));
+// Reuse a single Collator instead of re-creating options on every sort comparison
+const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const compareByName = (a: FileNode, b: FileNode) => naturalCollator.compare(a.name, b.name);
+
+// Lazy-build flat array from materials.json ONLY when fallback mode is actually needed
+let _flatJsonNodes: FileNode[] | null = null;
+function getFallbackNodes(): FileNode[] {
+  if (!_flatJsonNodes) {
+    _flatJsonNodes = Object.values(materialsJson)
+      .flat()
+      .map((n: any) => ({
+        id: n.id,
+        type: n.type,
+        name: n.name,
+        parent: n.parent,
+        url: n.url || null,
+        size: n.size || null,
+        mimeType: n.mimeType || null,
+        contributorName: n.contributorName || null,
+        addedAt: 0
+      }));
+  }
+  return _flatJsonNodes;
+}
 
 export function invalidateCache() {
   // No-op now, kept for API compatibility
@@ -46,23 +56,23 @@ export function invalidateCache() {
 
 /** Get all files/folders */
 export async function getAllNodes(DB: any): Promise<FileNode[]> {
-  if (_fallbackMode) return flatJsonNodes;
+  if (_fallbackMode) return getFallbackNodes();
 
   try {
     const db = drizzle(DB);
     return await db.select().from(filesTable).all() as FileNode[];
   } catch {
     _fallbackMode = true;
-    return flatJsonNodes;
+    return getFallbackNodes();
   }
 }
 
 /** Get root-level semester folders */
 export async function getRootFolders(DB: any): Promise<FileNode[]> {
   if (_fallbackMode) {
-    return flatJsonNodes
+    return getFallbackNodes()
       .filter(n => n.parent === 'root')
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+      .sort(compareByName);
   }
 
   try {
@@ -70,20 +80,18 @@ export async function getRootFolders(DB: any): Promise<FileNode[]> {
     const results = await db.select().from(filesTable)
       .where(eq(filesTable.parent, 'root'))
       .all();
-    return (results as FileNode[]).sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
-    );
+    return (results as FileNode[]).sort(compareByName);
   } catch {
     _fallbackMode = true;
-    return flatJsonNodes
+    return getFallbackNodes()
       .filter(n => n.parent === 'root')
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+      .sort(compareByName);
   }
 }
 
 /** Get a single node by ID */
 export async function getNodeById(DB: any, id: string): Promise<FileNode | undefined> {
-  if (_fallbackMode) return flatJsonNodes.find(n => n.id === id);
+  if (_fallbackMode) return getFallbackNodes().find(n => n.id === id);
 
   try {
     const db = drizzle(DB);
@@ -97,7 +105,7 @@ export async function getNodeById(DB: any, id: string): Promise<FileNode | undef
     
     // If D1 query succeeds but returns empty (maybe rate limit allows 0-row reads),
     // check if the ID is a legacy JSON ID. If it is, force fallback mode!
-    const jsonNode = flatJsonNodes.find(n => n.id === id);
+    const jsonNode = getFallbackNodes().find(n => n.id === id);
     if (jsonNode) {
       _fallbackMode = true;
       return jsonNode;
@@ -106,16 +114,42 @@ export async function getNodeById(DB: any, id: string): Promise<FileNode | undef
     return undefined;
   } catch {
     _fallbackMode = true;
-    return flatJsonNodes.find(n => n.id === id);
+    return getFallbackNodes().find(n => n.id === id);
+  }
+}
+
+/** Get multiple nodes by IDs in a single batched query (avoids N+1 reads) */
+export async function getNodesByIds(DB: any, ids: string[]): Promise<FileNode[]> {
+  if (!ids || ids.length === 0) return [];
+  const uniqueIds = Array.from(new Set(ids));
+
+  if (_fallbackMode) {
+    const idSet = new Set(uniqueIds);
+    const byId = new Map(getFallbackNodes().filter(n => idSet.has(n.id)).map(n => [n.id, n]));
+    return uniqueIds.map(id => byId.get(id)).filter(Boolean) as FileNode[];
+  }
+
+  try {
+    const db = drizzle(DB);
+    const results = await db.select().from(filesTable)
+      .where(inArray(filesTable.id, uniqueIds))
+      .all() as FileNode[];
+    const byId = new Map(results.map(r => [r.id, r]));
+    return uniqueIds.map(id => byId.get(id)).filter(Boolean) as FileNode[];
+  } catch {
+    _fallbackMode = true;
+    const idSet = new Set(uniqueIds);
+    const byId = new Map(getFallbackNodes().filter(n => idSet.has(n.id)).map(n => [n.id, n]));
+    return uniqueIds.map(id => byId.get(id)).filter(Boolean) as FileNode[];
   }
 }
 
 /** Get direct children of a folder */
 export async function getChildren(DB: any, parentId: string): Promise<FileNode[]> {
   if (_fallbackMode) {
-    return flatJsonNodes
+    return getFallbackNodes()
       .filter(n => n.parent === parentId)
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+      .sort(compareByName);
   }
 
   try {
@@ -123,14 +157,12 @@ export async function getChildren(DB: any, parentId: string): Promise<FileNode[]
     const results = await db.select().from(filesTable)
       .where(eq(filesTable.parent, parentId))
       .all();
-    return (results as FileNode[]).sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
-    );
+    return (results as FileNode[]).sort(compareByName);
   } catch {
     _fallbackMode = true;
-    return flatJsonNodes
+    return getFallbackNodes()
       .filter(n => n.parent === parentId)
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+      .sort(compareByName);
   }
 }
 
@@ -152,9 +184,10 @@ export async function buildBreadcrumbs(DB: any, folderId: string): Promise<FileN
 /** Recursively get all child files of a folder (for ZIP downloads) */
 export async function getAllChildFiles(DB: any, folderId: string): Promise<{ id: string; name: string }[]> {
   if (_fallbackMode) {
+    const nodes = getFallbackNodes();
     const result: { id: string; name: string }[] = [];
     function collect(parentId: string) {
-      const children = flatJsonNodes.filter(n => n.parent === parentId);
+      const children = nodes.filter(n => n.parent === parentId);
       for (const child of children) {
         if (child.type === 'file') {
           result.push({ id: child.id, name: child.name });
@@ -185,10 +218,10 @@ export async function getAllChildFiles(DB: any, folderId: string): Promise<{ id:
     console.error('CTE failed, falling back to JSON:', error);
     _fallbackMode = true;
     
-    // Duplicated JSON logic to ensure it returns even if D1 fails mid-request
+    const nodes = getFallbackNodes();
     const result: { id: string; name: string }[] = [];
     function collect(parentId: string) {
-      const children = flatJsonNodes.filter(n => n.parent === parentId);
+      const children = nodes.filter(n => n.parent === parentId);
       for (const child of children) {
         if (child.type === 'file') {
           result.push({ id: child.id, name: child.name });
@@ -202,27 +235,31 @@ export async function getAllChildFiles(DB: any, folderId: string): Promise<{ id:
   }
 }
 
-/** Get all folders (lightweight query for folder pickers without scanning files) */
-export async function getAllFolders(DB: any): Promise<FileNode[]> {
+/** Get all folders (lightweight query selecting only id, name, parent) */
+export async function getAllFolders(DB: any): Promise<{ id: string; name: string; parent: string }[]> {
   if (_fallbackMode) {
-    return flatJsonNodes
+    return getFallbackNodes()
       .filter(n => n.type === 'folder')
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+      .map(n => ({ id: n.id, name: n.name, parent: n.parent }))
+      .sort((a, b) => naturalCollator.compare(a.name, b.name));
   }
 
   try {
     const db = drizzle(DB);
-    const results = await db.select().from(filesTable)
+    const results = await db.select({
+      id: filesTable.id,
+      name: filesTable.name,
+      parent: filesTable.parent
+    }).from(filesTable)
       .where(eq(filesTable.type, 'folder'))
       .all();
-    return (results as FileNode[]).sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
-    );
+    return results.sort((a, b) => naturalCollator.compare(a.name, b.name));
   } catch {
     _fallbackMode = true;
-    return flatJsonNodes
+    return getFallbackNodes()
       .filter(n => n.type === 'folder')
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+      .map(n => ({ id: n.id, name: n.name, parent: n.parent }))
+      .sort((a, b) => naturalCollator.compare(a.name, b.name));
   }
 }
 
@@ -232,19 +269,20 @@ export async function searchNodes(DB: any, rawQuery: string, semFilter = 'all', 
   if (!q) return [];
 
   const filterFallback = () => {
-    let targetNodes = flatJsonNodes;
+    const nodes = getFallbackNodes();
+    let targetNodes = nodes;
     if (semFilter !== 'all') {
       const semPrefix = semFilter.replace('sem', 'sem-');
-      const semRoot = flatJsonNodes.find(n => n.parent === 'root' && n.name.toLowerCase().includes(semPrefix));
+      const semRoot = nodes.find(n => n.parent === 'root' && n.name.toLowerCase().includes(semPrefix));
       if (semRoot) {
         const descendants = new Set<string>();
         const queue = [semRoot.id];
         while (queue.length > 0) {
           const parentId = queue.shift()!;
           descendants.add(parentId);
-          flatJsonNodes.filter(n => n.parent === parentId).forEach(n => queue.push(n.id));
+          nodes.filter(n => n.parent === parentId).forEach(n => queue.push(n.id));
         }
-        targetNodes = flatJsonNodes.filter(n => descendants.has(n.parent) || descendants.has(n.id));
+        targetNodes = nodes.filter(n => descendants.has(n.parent) || descendants.has(n.id));
       }
     }
     return targetNodes

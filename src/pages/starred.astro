@@ -1,6 +1,6 @@
 ---
 import Layout from '../layouts/Layout.astro';
-import { getNodeById } from '../lib/files';
+import { getNodesByIds } from '../lib/files';
 import { drizzle } from 'drizzle-orm/d1';
 import { starredTable } from '../db/schema';
 import { eq, desc } from 'drizzle-orm';
@@ -23,10 +23,7 @@ try {
     .all();
 
   starredFileIds = new Set(starredEntries.map(s => s.fileId));
-  const files = await Promise.all(
-    starredEntries.map(entry => getNodeById(env.DB as any, entry.fileId))
-  );
-  starredFiles = files.filter(Boolean);
+  starredFiles = await getNodesByIds(env.DB as any, starredEntries.map(e => e.fileId));
 } catch { /* D1 unavailable */ }
 
 const getDownloadUrl = (url) => {

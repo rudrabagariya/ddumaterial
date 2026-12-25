@@ -38,8 +38,11 @@ const [counts, folders, allSubmissions] = await Promise.all([
 ]);
 
 const folderMap = new Map(folders.map(f => [f.id, f]));
+const pathCache = new Map<string, string>();
 function getFolderPath(folderId: string | null): string {
   if (!folderId) return 'Not selected';
+  const cached = pathCache.get(folderId);
+  if (cached) return cached;
   const parts: string[] = [];
   let curr = folderMap.get(folderId);
   let safety = 0;
@@ -48,15 +51,19 @@ function getFolderPath(folderId: string | null): string {
     curr = curr.parent === 'root' ? undefined : folderMap.get(curr.parent);
     safety++;
   }
-  return parts.join(' / ') || 'Unknown Folder';
+  const path = parts.join(' / ') || 'Unknown Folder';
+  pathCache.set(folderId, path);
+  return path;
 }
-
-const folderOptions = folders
-  .map(f => ({ id: f.id, path: getFolderPath(f.id) }))
-  .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
 
 const pendingList = allSubmissions.filter(s => s.status === 'pending');
 const historyList = allSubmissions.filter(s => s.status !== 'pending');
+
+const folderOptions = pendingList.length > 0
+  ? folders
+      .map(f => ({ id: f.id, path: getFolderPath(f.id) }))
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  : [];
 ---
 
 <Layout title="Admin - Contributions">
@@ -70,7 +77,7 @@ const historyList = allSubmissions.filter(s => s.status !== 'pending');
     <!-- Pending Queue -->
     <div class="glass-panel mb-8" style="padding: 1.5rem;">
       <div class="flex items-center justify-between gap-4 mb-4" style="border-bottom: 1px solid var(--border-color); padding-bottom: 0.75rem;">
-        <h2 class="h3" style="margin: 0;">📥 Pending Approval Queue ({pendingList.length})</h2>
+        <h2 class="h3" id="pending-heading" style="margin: 0;">📥 Pending Approval Queue ({pendingList.length})</h2>
       </div>
 
       {pendingList.length === 0 ? (
@@ -280,7 +287,20 @@ const historyList = allSubmissions.filter(s => s.status !== 'pending');
         return;
       }
       card.remove();
-      window.location.reload();
+
+      // Update UI without forcing an immediate full SSR reload
+      const queue = document.getElementById('pending-queue');
+      const remaining = queue ? queue.querySelectorAll('.contrib-card').length : 0;
+      const heading = document.getElementById('pending-heading');
+      if (heading) heading.textContent = `📥 Pending Approval Queue (${remaining})`;
+      const badge = document.querySelector('.admin-tab.active .admin-tab-badge');
+      if (badge) {
+        if (remaining > 0) badge.textContent = String(remaining);
+        else badge.remove();
+      }
+      if (remaining === 0 && queue) {
+        queue.outerHTML = '<p style="color: var(--text-muted); text-align: center; padding: 2rem 0;">All caught up! No pending contributions right now.</p>';
+      }
     } catch {
       alert('Network error.');
       buttons.forEach(b => b.disabled = false);

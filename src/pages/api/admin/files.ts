@@ -82,19 +82,19 @@ export const DELETE: APIRoute = async ({ request, locals }) => {
   console.log(`[DELETE API] Received request to delete ID: ${id}`);
 
   try {
-    // Recursively find all children to delete
-    const allFiles = await db.select().from(filesTable).all();
-    const toDelete = new Set<string>();
-    
-    function collectChildren(parentId: string) {
-      toDelete.add(parentId);
-      allFiles.filter(f => f.parent === parentId).forEach(f => collectChildren(f.id));
-    }
-    collectChildren(id);
+    // Recursively find only the target node and its descendants via CTE (avoids full-table scan)
+    const cteSql = `
+      WITH RECURSIVE descendants AS (
+        SELECT id FROM files WHERE id = ?
+        UNION ALL
+        SELECT f.id FROM files f
+        INNER JOIN descendants d ON f.parent = d.id
+      )
+      SELECT id FROM descendants;
+    `;
+    const { results } = await (env.DB as any).prepare(cteSql).bind(id).all();
+    const deleteIds = (results as { id: string }[]).map(r => r.id);
 
-    // Delete all collected IDs in batches of 500
-    const deleteIds = Array.from(toDelete);
-    
     for (let i = 0; i < deleteIds.length; i += 500) {
       const batch = deleteIds.slice(i, i + 500);
       await db.delete(filesTable).where(inArray(filesTable.id, batch));
@@ -105,7 +105,7 @@ export const DELETE: APIRoute = async ({ request, locals }) => {
 
     return new Response(JSON.stringify({ 
       success: true, 
-      message: `Deleted ${toDelete.size} item(s)` 
+      message: `Deleted ${deleteIds.length} item(s)` 
     }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' }
