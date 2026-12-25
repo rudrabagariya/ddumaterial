@@ -16,6 +16,7 @@ export type FileNode = {
   url: string | null;
   size: string | null;
   mimeType: string | null;
+  contributorName: string | null;
   addedAt: number;
 };
 
@@ -35,6 +36,7 @@ const flatJsonNodes: FileNode[] = Object.values(materialsJson)
     url: n.url || null,
     size: n.size || null,
     mimeType: n.mimeType || null,
+    contributorName: n.contributorName || null,
     addedAt: 0
   }));
 
@@ -197,5 +199,100 @@ export async function getAllChildFiles(DB: any, folderId: string): Promise<{ id:
     }
     collect(folderId);
     return result;
+  }
+}
+
+/** Get all folders (lightweight query for folder pickers without scanning files) */
+export async function getAllFolders(DB: any): Promise<FileNode[]> {
+  if (_fallbackMode) {
+    return flatJsonNodes
+      .filter(n => n.type === 'folder')
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  }
+
+  try {
+    const db = drizzle(DB);
+    const results = await db.select().from(filesTable)
+      .where(eq(filesTable.type, 'folder'))
+      .all();
+    return (results as FileNode[]).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  } catch {
+    _fallbackMode = true;
+    return flatJsonNodes
+      .filter(n => n.type === 'folder')
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  }
+}
+
+/** Search files and folders efficiently using SQL LIKE / CTE instead of full-table JS scan */
+export async function searchNodes(DB: any, rawQuery: string, semFilter = 'all', limit = 50): Promise<FileNode[]> {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return [];
+
+  const filterFallback = () => {
+    let targetNodes = flatJsonNodes;
+    if (semFilter !== 'all') {
+      const semPrefix = semFilter.replace('sem', 'sem-');
+      const semRoot = flatJsonNodes.find(n => n.parent === 'root' && n.name.toLowerCase().includes(semPrefix));
+      if (semRoot) {
+        const descendants = new Set<string>();
+        const queue = [semRoot.id];
+        while (queue.length > 0) {
+          const parentId = queue.shift()!;
+          descendants.add(parentId);
+          flatJsonNodes.filter(n => n.parent === parentId).forEach(n => queue.push(n.id));
+        }
+        targetNodes = flatJsonNodes.filter(n => descendants.has(n.parent) || descendants.has(n.id));
+      }
+    }
+    return targetNodes
+      .filter(n => n.name && n.name.toLowerCase().includes(q))
+      .slice(0, limit);
+  };
+
+  if (_fallbackMode) return filterFallback();
+
+  try {
+    const likePattern = `%${q}%`;
+
+    if (semFilter !== 'all') {
+      const semPrefix = `%${semFilter.replace('sem', 'sem-')}%`;
+      const semStmt = DB.prepare(
+        `SELECT id FROM files WHERE parent = 'root' AND lower(name) LIKE ? LIMIT 1`
+      ).bind(semPrefix);
+      const semRoot = await semStmt.first();
+
+      if (semRoot?.id) {
+        const cteSql = `
+          WITH RECURSIVE descendants AS (
+            SELECT * FROM files WHERE id = ?
+            UNION ALL
+            SELECT f.* FROM files f
+            INNER JOIN descendants d ON f.parent = d.id
+          )
+          SELECT id, type, name, parent, url, size, mime_type AS mimeType, contributor_name AS contributorName, added_at AS addedAt
+          FROM descendants
+          WHERE lower(name) LIKE ?
+          LIMIT ?
+        `;
+        const { results } = await DB.prepare(cteSql).bind(semRoot.id, likePattern, limit).all();
+        return results as FileNode[];
+      }
+    }
+
+    const sql = `
+      SELECT id, type, name, parent, url, size, mime_type AS mimeType, contributor_name AS contributorName, added_at AS addedAt
+      FROM files
+      WHERE lower(name) LIKE ?
+      LIMIT ?
+    `;
+    const { results } = await DB.prepare(sql).bind(likePattern, limit).all();
+    return results as FileNode[];
+  } catch (error) {
+    console.error('searchNodes failed, falling back to JSON:', error);
+    _fallbackMode = true;
+    return filterFallback();
   }
 }

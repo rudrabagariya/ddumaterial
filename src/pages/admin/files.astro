@@ -1,236 +1,416 @@
 ---
 import Layout from '../../layouts/Layout.astro';
-import { drizzle } from 'drizzle-orm/d1';
+import AdminNav from '../../components/AdminNav.astro';
 import { env } from 'cloudflare:workers';
 import { getAllNodes } from '../../lib/files';
+import { isAdmin, getAdminCounts } from '../../lib/admin';
 
-const user = Astro.locals.user;
-const adminEmail = env.ADMIN_EMAIL; 
-
-if (!user || user.email !== adminEmail) {
+if (!isAdmin(Astro.locals.user)) {
   return new Response('Unauthorized - Admins Only', { status: 403 });
 }
 
-const allNodes = await getAllNodes(env.DB as any);
-// Pass this to the client for easy browsing
+const [counts, allNodes] = await Promise.all([
+  getAdminCounts(env.DB as any),
+  getAllNodes(env.DB as any)
+]);
 const allNodesJson = JSON.stringify(allNodes);
 ---
 
-<Layout title="Manage Files">
+<Layout title="Admin - Manage Files">
   <div class="container" style="max-width: 1200px;">
-    <div class="mb-8 flex items-center justify-between">
-      <div class="flex items-center gap-4">
-        <a href="/admin" style="text-decoration: none; font-size: 1.5rem;">⬅️</a>
-        <h1 class="h2" style="margin: 0;">Manage Files</h1>
-      </div>
-      <div class="flex gap-2">
-        <a href="/api/admin/backup" class="btn btn-outline" style="text-decoration: none; display: flex; align-items: center; gap: 0.5rem;" title="Download database as JSON">
+    <AdminNav
+      active="files"
+      pendingContributions={counts.pendingContributions}
+      openFeedback={counts.openFeedback}
+    >
+      <div slot="header-right" class="flex gap-2">
+        <a href="/api/admin/backup" class="btn btn-outline" style="text-decoration: none;" title="Download database as JSON">
           <span>💾</span> Backup
         </a>
-        <button id="addFileBtn" class="btn btn-primary">Add File/Folder</button>
+        <button id="addFileBtn" class="btn btn-primary">+ Add File/Folder</button>
       </div>
-    </div>
+    </AdminNav>
 
     <div class="glass-panel" style="padding: 1.5rem;">
-      <!-- Breadcrumbs -->
-      <nav aria-label="Breadcrumb" class="mb-4 text-sm" style="color: var(--text-muted); background: var(--bg-primary); padding: 0.5rem 1rem; border-radius: 8px;">
-        <ol id="breadcrumbContainer" class="flex items-center gap-2 flex-wrap" style="list-style: none; margin: 0; padding: 0;">
-          <!-- Populated by JS -->
-        </ol>
-      </nav>
+      <!-- Breadcrumbs + Quick Filter -->
+      <div class="flex justify-between items-center gap-3 flex-wrap mb-4">
+        <nav aria-label="Breadcrumb" class="text-sm" style="color: var(--text-muted); background: var(--bg-secondary); padding: 0.5rem 1rem; border-radius: 8px; flex: 1; min-width: 240px;">
+          <ol id="breadcrumbContainer" class="flex items-center gap-2 flex-wrap" style="list-style: none; margin: 0; padding: 0;"></ol>
+        </nav>
+        <input
+          type="text"
+          id="folderFilterInput"
+          placeholder="Filter current folder..."
+          style="padding: 0.5rem 0.85rem; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-primary); min-width: 200px;"
+        />
+      </div>
 
       <!-- File Browser -->
-      <div id="browserContainer" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        <!-- Populated by JS -->
-      </div>
+      <div id="browserContainer" class="grid grid-cols-3"></div>
     </div>
   </div>
 
   <!-- Add Modal -->
-  <dialog id="addModal" style="padding: 0; border: none; background: transparent; max-width: 500px; width: 100%; margin: auto;">
-    <div class="glass-panel" style="padding: 2rem; border-radius: 12px; border: 1px solid var(--border-color);">
+  <dialog id="addModal" class="admin-dialog">
+    <div class="glass-panel" style="padding: 1.75rem; border-radius: 12px; border: 1px solid var(--border-color); background: var(--bg-primary);">
       <h3 class="h3 mb-4">Add New Item</h3>
-      <form id="addForm" style="display: flex; flex-direction: column; gap: 1rem;">
+      <form id="addForm" class="modal-form">
         <div class="form-group">
-          <label style="display: block; margin-bottom: 0.5rem;">Type</label>
-          <select name="type" required class="input" style="width: 100%; padding: 0.5rem; background: var(--bg-primary); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;">
-            <option value="file">File (PDF, Doc, etc)</option>
+          <label>Type</label>
+          <select name="type" required class="modal-input">
+            <option value="file">File (PDF, Doc, etc.)</option>
             <option value="folder">Folder</option>
           </select>
         </div>
-        
+
         <div class="form-group">
-          <label style="display: block; margin-bottom: 0.5rem;">Name</label>
-          <input type="text" name="name" required class="input" style="width: 100%; padding: 0.5rem; background: var(--bg-primary); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;" placeholder="e.g. Engineering Graphics">
+          <label>Name *</label>
+          <input type="text" name="name" required class="modal-input" placeholder="e.g. Engineering Graphics" />
         </div>
 
         <div class="form-group">
-          <label style="display: block; margin-bottom: 0.5rem;">Google Drive File/Folder ID</label>
-          <input type="text" name="id" required class="input" style="width: 100%; padding: 0.5rem; background: var(--bg-primary); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;" placeholder="e.g. 1zZsyJ6nFRkyzkBqh_DsjOF6j5zm8yF-e">
-          <span style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">Extract from the Drive URL</span>
+          <label>Google Drive File/Folder ID or URL *</label>
+          <input type="text" name="id" required class="modal-input" placeholder="Paste ID or full Drive URL" />
         </div>
 
-        <div id="fileOnlyFields" class="flex flex-col gap-4">
+        <div id="fileOnlyFields" class="modal-form">
           <div class="form-group">
-            <label style="display: block; margin-bottom: 0.5rem;">Size (Optional)</label>
-            <input type="text" name="size" class="input" style="width: 100%; padding: 0.5rem; background: var(--bg-primary); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;" placeholder="e.g. 2.5 MB">
+            <label>Size (Optional)</label>
+            <input type="text" name="size" class="modal-input" placeholder="e.g. 2.5 MB" />
+          </div>
+          <div class="form-group">
+            <label>Contributor Name (Optional)</label>
+            <input type="text" name="contributorName" class="modal-input" placeholder="e.g. Rahul P." />
           </div>
         </div>
 
         <div class="flex gap-2 mt-4">
-          <button type="button" id="closeModalBtn" class="btn btn-outline" style="flex: 1;">Cancel</button>
+          <button type="button" id="closeAddModalBtn" class="btn btn-outline" style="flex: 1;">Cancel</button>
           <button type="submit" class="btn btn-primary" style="flex: 1;">Save</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Edit Modal -->
+  <dialog id="editModal" class="admin-dialog">
+    <div class="glass-panel" style="padding: 1.75rem; border-radius: 12px; border: 1px solid var(--border-color); background: var(--bg-primary);">
+      <h3 class="h3 mb-4" id="editModalTitle">Edit Item</h3>
+      <form id="editForm" class="modal-form">
+        <input type="hidden" id="editId" />
+
+        <div class="form-group">
+          <label>Name *</label>
+          <input type="text" id="editName" required class="modal-input" />
+        </div>
+
+        <div class="form-group">
+          <label>Parent Folder (Move)</label>
+          <select id="editParent" class="modal-input"></select>
+        </div>
+
+        <div id="editFileOnlyFields" class="modal-form">
+          <div class="form-group">
+            <label>Google Drive URL</label>
+            <input type="url" id="editUrl" class="modal-input" placeholder="https://drive.google.com/file/d/..." />
+          </div>
+          <div class="form-group">
+            <label>Size</label>
+            <input type="text" id="editSize" class="modal-input" placeholder="e.g. 3.2 MB" />
+          </div>
+          <div class="form-group">
+            <label>Contributor Name</label>
+            <input type="text" id="editContributor" class="modal-input" placeholder="Optional credit" />
+          </div>
+        </div>
+
+        <div class="flex gap-2 mt-4">
+          <button type="button" id="closeEditModalBtn" class="btn btn-outline" style="flex: 1;">Cancel</button>
+          <button type="submit" id="saveEditBtn" class="btn btn-primary" style="flex: 1;">Save Changes</button>
         </div>
       </form>
     </div>
   </dialog>
 </Layout>
 
+<style>
+  .admin-dialog {
+    padding: 0;
+    border: none;
+    background: transparent;
+    max-width: 520px;
+    width: calc(100% - 2rem);
+    margin: auto;
+  }
+  .admin-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.55);
+  }
+  .modal-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+  .form-group label {
+    display: block;
+    margin-bottom: 0.35rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .modal-input {
+    width: 100%;
+    padding: 0.55rem 0.75rem;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 0.92rem;
+  }
+</style>
+
 <script is:inline define:vars={{ allNodesJson }}>
   const allNodes = JSON.parse(allNodesJson);
   let currentFolderId = 'root';
+  let filterText = '';
 
   const container = document.getElementById('browserContainer');
   const breadcrumbContainer = document.getElementById('breadcrumbContainer');
+  const filterInput = document.getElementById('folderFilterInput');
+
   const addModal = document.getElementById('addModal');
   const addForm = document.getElementById('addForm');
-  
+  const editModal = document.getElementById('editModal');
+  const editForm = document.getElementById('editForm');
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function getFolderPath(folderId) {
+    if (folderId === 'root') return 'Root (Top Level)';
+    const map = new Map(allNodes.map(n => [n.id, n]));
+    const parts = [];
+    let curr = map.get(folderId);
+    let safety = 0;
+    while (curr && safety < 20) {
+      parts.unshift(curr.name);
+      curr = curr.parent === 'root' ? null : map.get(curr.parent);
+      safety++;
+    }
+    return parts.join(' / ') || folderId;
+  }
+
   document.getElementById('addFileBtn').addEventListener('click', () => addModal.showModal());
-  document.getElementById('closeModalBtn').addEventListener('click', () => {
+  document.getElementById('closeAddModalBtn').addEventListener('click', () => {
     addModal.close();
     addForm.reset();
+    document.getElementById('fileOnlyFields').style.display = 'flex';
+  });
+  document.getElementById('closeEditModalBtn').addEventListener('click', () => {
+    editModal.close();
   });
 
-  // Toggle file fields based on type
   addForm.elements['type'].addEventListener('change', (e) => {
     document.getElementById('fileOnlyFields').style.display = e.target.value === 'file' ? 'flex' : 'none';
   });
 
+  filterInput.addEventListener('input', () => {
+    filterText = filterInput.value.trim().toLowerCase();
+    renderBrowser();
+  });
+
   function renderBreadcrumbs() {
     breadcrumbContainer.innerHTML = '';
-    
-    // Add Home
+
     const homeLi = document.createElement('li');
-    homeLi.innerHTML = `<button style="background: none; border: none; color: #4285f4; cursor: pointer; padding: 0;" data-id="root">Root</button>`;
+    homeLi.innerHTML = `<button style="background: none; border: none; color: var(--accent-primary); cursor: pointer; padding: 0; font-weight: 500;" data-id="root">Root</button>`;
     breadcrumbContainer.appendChild(homeLi);
 
-    if (currentFolderId === 'root') return;
-
-    // Build trail
-    const trail = [];
-    let curr = allNodes.find(n => n.id === currentFolderId);
-    while (curr && curr.parent !== 'root') {
-      trail.unshift(curr);
-      curr = allNodes.find(n => n.id === curr.parent);
-    }
-    if (curr && curr.parent === 'root') trail.unshift(curr);
-
-    trail.forEach((item, idx) => {
-      const sep = document.createElement('li');
-      sep.innerText = '/';
-      breadcrumbContainer.appendChild(sep);
-
-      const li = document.createElement('li');
-      if (idx === trail.length - 1) {
-        li.innerHTML = `<span style="color: var(--text-color); font-weight: 500;">${item.name}</span>`;
-      } else {
-        li.innerHTML = `<button style="background: none; border: none; color: #4285f4; cursor: pointer; padding: 0;" data-id="${item.id}">${item.name}</button>`;
+    if (currentFolderId !== 'root') {
+      const trail = [];
+      let curr = allNodes.find(n => n.id === currentFolderId);
+      let safety = 0;
+      while (curr && safety < 20) {
+        trail.unshift(curr);
+        curr = curr.parent === 'root' ? null : allNodes.find(n => n.id === curr.parent);
+        safety++;
       }
-      breadcrumbContainer.appendChild(li);
-    });
 
-    // Add click listeners to breadcrumbs
+      trail.forEach((item, idx) => {
+        const sep = document.createElement('li');
+        sep.innerText = '/';
+        breadcrumbContainer.appendChild(sep);
+
+        const li = document.createElement('li');
+        if (idx === trail.length - 1) {
+          li.innerHTML = `<span style="color: var(--text-primary); font-weight: 600;">${escapeHtml(item.name)}</span>`;
+        } else {
+          li.innerHTML = `<button style="background: none; border: none; color: var(--accent-primary); cursor: pointer; padding: 0;" data-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>`;
+        }
+        breadcrumbContainer.appendChild(li);
+      });
+    }
+
     breadcrumbContainer.querySelectorAll('button').forEach(btn => {
       btn.addEventListener('click', (e) => {
         currentFolderId = e.target.dataset.id;
+        filterText = '';
+        filterInput.value = '';
         renderBrowser();
       });
     });
   }
 
+  function openEditModal(node) {
+    document.getElementById('editModalTitle').textContent = `Edit ${node.type === 'folder' ? 'Folder' : 'File'}`;
+    document.getElementById('editId').value = node.id;
+    document.getElementById('editName').value = node.name || '';
+
+    // Exclude self and descendants when moving a folder
+    const excluded = new Set([node.id]);
+    if (node.type === 'folder') {
+      function collectSub(pid) {
+        allNodes.filter(n => n.parent === pid && n.type === 'folder').forEach(n => {
+          excluded.add(n.id);
+          collectSub(n.id);
+        });
+      }
+      collectSub(node.id);
+    }
+
+    const parentSelect = document.getElementById('editParent');
+    parentSelect.innerHTML = '<option value="root">Root (Top Level)</option>';
+    const folders = allNodes
+      .filter(n => n.type === 'folder' && !excluded.has(n.id))
+      .map(f => ({ id: f.id, path: getFolderPath(f.id) }))
+      .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
+
+    folders.forEach(f => {
+      const opt = document.createElement('option');
+      opt.value = f.id;
+      opt.textContent = f.path;
+      parentSelect.appendChild(opt);
+    });
+    parentSelect.value = node.parent;
+
+    const fileFields = document.getElementById('editFileOnlyFields');
+    if (node.type === 'file') {
+      fileFields.style.display = 'flex';
+      document.getElementById('editUrl').value = node.url || '';
+      document.getElementById('editSize').value = node.size || '';
+      document.getElementById('editContributor').value = node.contributorName || '';
+    } else {
+      fileFields.style.display = 'none';
+    }
+
+    editModal.showModal();
+  }
+
   function renderBrowser() {
     renderBreadcrumbs();
     container.innerHTML = '';
-    
-    const children = allNodes.filter(n => n.parent === currentFolderId)
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: 'base'}));
-    
+
+    const children = allNodes
+      .filter(n => n.parent === currentFolderId)
+      .filter(n => !filterText || (n.name && n.name.toLowerCase().includes(filterText)))
+      .sort((a, b) => {
+        if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+        return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+      });
+
     if (children.length === 0) {
-      container.innerHTML = `<div style="grid-column: 1 / -1; text-align: center; padding: 2rem; color: var(--text-muted);">Empty folder</div>`;
+      container.innerHTML = `<div style="grid-column: 1 / -1; text-align: center; padding: 2rem; color: var(--text-muted);">No items in this folder.</div>`;
       return;
     }
 
     children.forEach(child => {
       const el = document.createElement('div');
-      el.className = 'glass-panel flex justify-between items-center';
-      el.style.padding = '1rem';
-      
+      el.className = 'glass-panel flex justify-between items-center gap-2';
+      el.style.padding = '0.85rem 1rem';
+
       const icon = child.type === 'folder' ? '📁' : '📄';
-      
+      const metaParts = [child.size, child.contributorName ? `By ${child.contributorName}` : null].filter(Boolean);
+
       el.innerHTML = `
-        <div class="flex items-center gap-3 overflow-hidden" style="flex: 1;">
-          <span style="font-size: 1.5rem;">${icon}</span>
-          <div style="min-width: 0;">
-            <div style="font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: ${child.type === 'folder' ? 'pointer' : 'default'}; color: ${child.type === 'folder' ? '#4285f4' : 'var(--text-color)'};" class="item-name" data-id="${child.id}" data-type="${child.type}">${child.name}</div>
-            ${child.size ? `<div style="font-size: 0.8rem; color: var(--text-muted);">${child.size}</div>` : ''}
+        <div class="flex items-center gap-3" style="flex: 1; min-width: 0;">
+          <span style="font-size: 1.4rem;">${icon}</span>
+          <div style="min-width: 0; flex: 1;">
+            <div
+              style="font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: ${child.type === 'folder' ? 'pointer' : 'default'}; color: ${child.type === 'folder' ? 'var(--accent-primary)' : 'var(--text-primary)'};"
+              class="item-name"
+              title="${escapeHtml(child.name)}"
+              data-id="${escapeHtml(child.id)}"
+              data-type="${escapeHtml(child.type)}"
+            >${escapeHtml(child.name)}</div>
+            ${metaParts.length > 0 ? `<div style="font-size: 0.78rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
           </div>
         </div>
-        <button class="delete-btn" data-id="${child.id}" style="background: none; border: none; color: #ea4335; cursor: pointer; padding: 0.5rem; border-radius: 4px;">🗑️</button>
+        <div class="flex items-center gap-1">
+          <button class="edit-btn" data-id="${escapeHtml(child.id)}" title="Edit / Move" style="background: none; border: none; color: var(--accent-primary); cursor: pointer; padding: 0.4rem; border-radius: 4px;">✏️</button>
+          <button class="delete-btn" data-id="${escapeHtml(child.id)}" title="Delete" style="background: none; border: none; color: #ea4335; cursor: pointer; padding: 0.4rem; border-radius: 4px;">🗑️</button>
+        </div>
       `;
-      
+
       container.appendChild(el);
     });
 
-    // Add folder navigation
     container.querySelectorAll('.item-name[data-type="folder"]').forEach(el => {
       el.addEventListener('click', (e) => {
         currentFolderId = e.target.dataset.id;
+        filterText = '';
+        filterInput.value = '';
         renderBrowser();
       });
     });
 
-    // Add delete handlers
+    container.querySelectorAll('.edit-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        const id = e.currentTarget.dataset.id;
+        const node = allNodes.find(n => n.id === id);
+        if (node) openEditModal(node);
+      });
+    });
+
     container.querySelectorAll('.delete-btn').forEach(btn => {
       btn.addEventListener('click', async (e) => {
         const targetBtn = e.currentTarget;
         const id = targetBtn.dataset.id;
-        
+
         if (!targetBtn.dataset.confirmed) {
-          targetBtn.dataset.confirmed = "true";
-          targetBtn.innerHTML = "Confirm 🗑️";
-          targetBtn.style.background = "#fce8e6";
-          targetBtn.style.color = "#d93025";
-          
+          targetBtn.dataset.confirmed = 'true';
+          targetBtn.innerHTML = 'Confirm 🗑️';
+          targetBtn.style.background = 'rgba(234, 67, 53, 0.12)';
+
           setTimeout(() => {
             if (!targetBtn.disabled) {
-              targetBtn.dataset.confirmed = "";
-              targetBtn.innerHTML = "🗑️";
-              targetBtn.style.background = "none";
-              targetBtn.style.color = "#ea4335";
+              targetBtn.dataset.confirmed = '';
+              targetBtn.innerHTML = '🗑️';
+              targetBtn.style.background = 'none';
             }
           }, 3000);
           return;
         }
-        
+
         targetBtn.disabled = true;
         targetBtn.style.opacity = '0.5';
-        targetBtn.innerHTML = "Deleting...";
-        
+        targetBtn.innerHTML = '...';
+
         try {
           const res = await fetch('/api/admin/files', {
             method: 'DELETE',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id })
           });
-          
-          if (!res.ok) {
-             throw new Error(`Server returned ${res.status}`);
-          }
-          
+
+          if (!res.ok) throw new Error(`Server returned ${res.status}`);
           const data = await res.json();
-          
+
           if (data.success) {
-            // Remove from local array
             const toDelete = new Set([id]);
             function collect(parentId) {
               allNodes.filter(n => n.parent === parentId).forEach(n => {
@@ -239,55 +419,97 @@ const allNodesJson = JSON.stringify(allNodes);
               });
             }
             collect(id);
-            
             for (let i = allNodes.length - 1; i >= 0; i--) {
               if (toDelete.has(allNodes[i].id)) allNodes.splice(i, 1);
             }
-            
             renderBrowser();
           } else {
             alert('Failed to delete: ' + data.error);
             targetBtn.disabled = false;
             targetBtn.style.opacity = '1';
-            targetBtn.innerHTML = "🗑️";
-            targetBtn.dataset.confirmed = "";
+            targetBtn.innerHTML = '🗑️';
+            targetBtn.dataset.confirmed = '';
           }
         } catch (err) {
-          console.error('Delete error:', err);
-          alert('Error deleting file: ' + err.message);
+          alert('Error deleting: ' + err.message);
           targetBtn.disabled = false;
           targetBtn.style.opacity = '1';
-          targetBtn.innerHTML = "🗑️";
-          targetBtn.dataset.confirmed = "";
+          targetBtn.innerHTML = '🗑️';
+          targetBtn.dataset.confirmed = '';
         }
       });
     });
   }
 
-  // Handle Add Submit
+  editForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const saveBtn = document.getElementById('saveEditBtn');
+    const id = document.getElementById('editId').value;
+    const node = allNodes.find(n => n.id === id);
+    if (!node) return;
+
+    const payload = {
+      id,
+      name: document.getElementById('editName').value.trim(),
+      parent: document.getElementById('editParent').value
+    };
+    if (node.type === 'file') {
+      payload.url = document.getElementById('editUrl').value.trim();
+      payload.size = document.getElementById('editSize').value.trim();
+      payload.contributorName = document.getElementById('editContributor').value.trim();
+    }
+
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Saving...';
+
+    try {
+      const res = await fetch('/api/admin/files', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        alert('Update failed: ' + (data.error || 'Unknown error'));
+      } else {
+        node.name = payload.name;
+        node.parent = payload.parent;
+        if (node.type === 'file') {
+          node.url = payload.url || null;
+          node.size = payload.size || null;
+          node.contributorName = payload.contributorName || null;
+        }
+        editModal.close();
+        renderBrowser();
+      }
+    } catch {
+      alert('Network error updating item.');
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save Changes';
+    }
+  });
+
   addForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const formData = new FormData(addForm);
     let rawId = formData.get('id').trim();
-    
-    // Auto-extract ID if user pastes full URL
+
     const driveMatch = rawId.match(/[-\w]{25,}/);
-    if (driveMatch) {
-      rawId = driveMatch[0];
-    }
+    if (driveMatch) rawId = driveMatch[0];
 
     const payload = {
       id: rawId,
       type: formData.get('type'),
-      name: formData.get('name'),
+      name: formData.get('name').trim(),
       parent: currentFolderId,
-      size: formData.get('size'),
+      size: (formData.get('size') || '').trim() || null,
+      contributorName: (formData.get('contributorName') || '').trim() || null
     };
-    
-    // Auto-generate URL
+
     if (payload.type === 'file') {
       payload.url = `https://drive.google.com/file/d/${payload.id}/view?usp=drivesdk`;
-      payload.mimeType = "application/pdf"; // Default fallback
+      payload.mimeType = 'application/pdf';
     } else {
       payload.url = `https://drive.google.com/drive/folders/${payload.id}`;
     }
@@ -299,21 +521,21 @@ const allNodesJson = JSON.stringify(allNodes);
         body: JSON.stringify(payload)
       });
       const data = await res.json();
-      
+
       if (data.success) {
         payload.addedAt = Date.now();
         allNodes.push(payload);
         addModal.close();
         addForm.reset();
+        document.getElementById('fileOnlyFields').style.display = 'flex';
         renderBrowser();
       } else {
         alert('Failed to add: ' + data.error);
       }
-    } catch (err) {
-      alert('Error saving');
+    } catch {
+      alert('Error saving item.');
     }
   });
 
-  // Initial render
   renderBrowser();
 </script>

@@ -14,4 +14,7 @@ interface Env {
 	DB: D1Database;
 	GOOGLE_CLIENT_ID: string;
 	GOOGLE_CLIENT_SECRET: string;
+	ADMIN_EMAIL?: string;
+	APPS_SCRIPT_URL?: string;
+	APPS_SCRIPT_SECRET?: string;
 }

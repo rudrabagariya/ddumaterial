@@ -1,6 +1,6 @@
 ---
 import Layout from '../layouts/Layout.astro';
-import { getAllNodes, isFallbackMode } from '../lib/files';
+import { searchNodes, getRootFolders, isFallbackMode } from '../lib/files';
 import { drizzle } from 'drizzle-orm/d1';
 import { starredTable, searchQueriesTable } from '../db/schema';
 import { eq } from 'drizzle-orm';
@@ -10,39 +10,11 @@ import { generateIdFromEntropySize } from 'lucia';
 const user = Astro.locals.user;
 const query = Astro.url.searchParams.get('q') || '';
 const semFilter = Astro.url.searchParams.get('sem') || 'all';
-const searchQuery = query.toLowerCase();
-
-// getAllNodes scans real rows — if D1 is rate-limited this will fail and set fallbackMode
-const allNodes = await getAllNodes(env.DB as any);
-
-// Auth check AFTER heavy query
-if (!user && !isFallbackMode()) {
-  return Astro.redirect('/');
-}
-
-// Filter by semester if specified (find root folder, then get descendants)
-let targetNodes = allNodes;
-if (semFilter !== 'all') {
-  const semRoot = allNodes.find(n => n.parent === 'root' && n.name.toLowerCase().includes(semFilter.replace('sem', 'sem-')));
-  if (semRoot) {
-    // Get all descendants of this semester
-    const descendants = new Set<string>();
-    const queue = [semRoot.id];
-    while (queue.length > 0) {
-      const parentId = queue.shift()!;
-      descendants.add(parentId);
-      allNodes.filter(n => n.parent === parentId).forEach(n => queue.push(n.id));
-    }
-    targetNodes = allNodes.filter(n => descendants.has(n.parent) || descendants.has(n.id));
-  }
-}
+const searchQuery = query.trim().toLowerCase();
 
 let results: any[] = [];
-
 if (searchQuery) {
-  results = targetNodes.filter(node => 
-    node.name && node.name.toLowerCase().includes(searchQuery)
-  ).slice(0, 50);
+  results = await searchNodes(env.DB as any, searchQuery, semFilter, 50);
 
   // Log the search query
   try {
@@ -56,6 +28,14 @@ if (searchQuery) {
   } catch (e) {
     console.error("Failed to log search query:", e);
   }
+} else {
+  // Lightweight check for D1 availability when query is empty
+  await getRootFolders(env.DB as any);
+}
+
+// Auth check AFTER D1 query
+if (!user && !isFallbackMode()) {
+  return Astro.redirect('/');
 }
 
 const childFolders = results.filter(n => n.type === 'folder');
@@ -104,7 +84,7 @@ const getDownloadUrl = (url) => {
                 <a href={`/folder/${cf.id}`} class="glass-panel hover-card block" style="padding: 0.75rem 1rem; text-decoration: none;">
                   <div class="flex items-center gap-3">
                     <span style="font-size: 1.25rem;">📁</span>
-                    <h3 class="card-title" style="font-size: 0.95rem; margin: 0; color: var(--text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{cf.name}</h3>
+                    <h3 class="card-title" style="font-size: 0.95rem; margin: 0; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{cf.name}</h3>
                   </div>
                 </a>
               ))}
@@ -118,7 +98,7 @@ const getDownloadUrl = (url) => {
               const isStarred = starredFileIds.has(res.id);
               return (
               <div class="glass-panel" style="display: flex; flex-direction: column; overflow: hidden;">
-                <a href={`/view/${res.id}`} style="display: block; height: 160px; background-color: #f1f3f4; border-bottom: 1px solid var(--border-color); display: flex; justify-content: center; align-items: center; overflow: hidden; text-decoration: none;">
+                <a href={`/view/${res.id}`} style="display: block; height: 155px; background-color: var(--bg-secondary); border-bottom: 1px solid var(--border-color); display: flex; justify-content: center; align-items: center; overflow: hidden; text-decoration: none;">
                    <img src={`https://drive.google.com/thumbnail?id=${res.id}&sz=w400-h400`} alt="Preview" loading="lazy" referrerpolicy="no-referrer" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.onerror=null; this.src=''; this.style.display='none'; this.nextElementSibling.style.display='block';" />
                    <span style="display: none; font-size: 3rem;">📄</span>
                 </a>
@@ -126,8 +106,11 @@ const getDownloadUrl = (url) => {
                 <div style="padding: 1rem; display: flex; flex-direction: column; flex: 1; gap: 0.75rem;">
                   <div class="flex items-start justify-between gap-2">
                     <div style="min-width: 0; flex: 1;">
-                      <h3 class="card-title" style="font-size: 1rem; margin-bottom: 0.15rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title={res.name}>{res.name}</h3>
-                      <span style="color: var(--text-muted); font-size: 0.8rem;">{res.size}</span>
+                      <h3 class="card-title card-title-clamp" style="font-size: 0.98rem; margin-bottom: 0.2rem;" title={res.name}>{res.name}</h3>
+                      <span style="color: var(--text-muted); font-size: 0.8rem;">
+                        {res.size || 'PDF Document'}
+                        {res.contributorName && ` · By ${res.contributorName}`}
+                      </span>
                     </div>
                     {user && (
                       <form method="POST" action="/api/star" class="star-form">
@@ -142,6 +125,7 @@ const getDownloadUrl = (url) => {
                     )}
                   </div>
                   <div class="flex gap-2 mt-auto">
+                    <a href={`/view/${res.id}`} class="btn btn-primary" style="flex: 1; padding: 0.4rem; font-size: 0.85rem;">View</a>
                     <a href={getDownloadUrl(res.url)} target="_blank" rel="noopener noreferrer" class="btn btn-outline" style="flex: 1; padding: 0.4rem; font-size: 0.85rem;">Download</a>
                   </div>
                 </div>

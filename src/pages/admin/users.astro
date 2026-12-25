@@ -1,0 +1,165 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import AdminNav from '../../components/AdminNav.astro';
+import { drizzle } from 'drizzle-orm/d1';
+import { count, desc } from 'drizzle-orm';
+import { recentlyViewedTable, starredTable, userTable } from '../../db/schema';
+import { isAdmin, getAdminCounts } from '../../lib/admin';
+import { env } from 'cloudflare:workers';
+
+if (!isAdmin(Astro.locals.user)) {
+  return new Response('Unauthorized - Admins Only', { status: 403 });
+}
+
+const db = drizzle(env.DB as any);
+const [counts, users, viewCounts, starCounts] = await Promise.all([
+  getAdminCounts(env.DB as any),
+  db.select().from(userTable).orderBy(desc(userTable.lastActiveAt)).all(),
+  db.select({ userId: recentlyViewedTable.userId, views: count(recentlyViewedTable.id) })
+    .from(recentlyViewedTable)
+    .groupBy(recentlyViewedTable.userId)
+    .all(),
+  db.select({ userId: starredTable.userId, stars: count(starredTable.id) })
+    .from(starredTable)
+    .groupBy(starredTable.userId)
+    .all()
+]);
+
+const viewMap = new Map(viewCounts.map(v => [v.userId, v.views]));
+const starMap = new Map(starCounts.map(s => [s.userId, s.stars]));
+const now = Date.now();
+
+const enrichedUsers = users.map(u => ({
+  id: u.id,
+  name: u.name,
+  email: u.email,
+  avatar: u.avatarUrl,
+  lastActiveAt: u.lastActiveAt,
+  isOnline: Boolean(u.lastActiveAt && (now - u.lastActiveAt) < 5 * 60 * 1000),
+  views: viewMap.get(u.id) || 0,
+  stars: starMap.get(u.id) || 0
+}));
+
+const usersJson = JSON.stringify(enrichedUsers);
+---
+
+<Layout title="Admin - Users">
+  <div class="container" style="max-width: 1200px;">
+    <AdminNav
+      active="users"
+      pendingContributions={counts.pendingContributions}
+      openFeedback={counts.openFeedback}
+    />
+
+    <div class="glass-panel" style="padding: 1.5rem;">
+      <div class="flex justify-between items-center gap-4 flex-wrap mb-4" style="border-bottom: 1px solid var(--border-color); padding-bottom: 0.75rem;">
+        <h2 class="h3" style="margin: 0;">👥 Registered Users ({enrichedUsers.length})</h2>
+        <input
+          type="text"
+          id="user-search"
+          placeholder="Filter by name or email..."
+          style="padding: 0.5rem 0.85rem; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-primary); min-width: 240px;"
+        />
+      </div>
+
+      <div style="overflow-x: auto;">
+        <table style="width: 100%; border-collapse: collapse; text-align: left;">
+          <thead>
+            <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-muted); font-size: 0.88rem;">
+              <th style="padding: 0.7rem 0.5rem;">User</th>
+              <th style="padding: 0.7rem 0.5rem;">Email</th>
+              <th style="padding: 0.7rem 0.5rem;">Views</th>
+              <th style="padding: 0.7rem 0.5rem;">Starred</th>
+              <th style="padding: 0.7rem 0.5rem;">Status</th>
+            </tr>
+          </thead>
+          <tbody id="users-tbody"></tbody>
+        </table>
+      </div>
+
+      <div class="flex justify-between items-center mt-4" id="pagination-controls">
+        <span id="page-info" style="font-size: 0.85rem; color: var(--text-muted);"></span>
+        <div class="flex gap-2">
+          <button type="button" id="prev-page" class="btn btn-outline" style="padding: 0.35rem 0.8rem; font-size: 0.85rem;">← Prev</button>
+          <button type="button" id="next-page" class="btn btn-outline" style="padding: 0.35rem 0.8rem; font-size: 0.85rem;">Next →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</Layout>
+
+<script is:inline define:vars={{ usersJson }}>
+  const allUsers = JSON.parse(usersJson);
+  const tbody = document.getElementById('users-tbody');
+  const searchInput = document.getElementById('user-search');
+  const pageInfo = document.getElementById('page-info');
+  const prevBtn = document.getElementById('prev-page');
+  const nextBtn = document.getElementById('next-page');
+
+  const PAGE_SIZE = 25;
+  let currentPage = 1;
+  let filtered = allUsers;
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function render() {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    if (currentPage > totalPages) currentPage = totalPages;
+
+    const start = (currentPage - 1) * PAGE_SIZE;
+    const slice = filtered.slice(start, start + PAGE_SIZE);
+
+    tbody.innerHTML = slice.map(u => `
+      <tr style="border-bottom: 1px solid var(--border-color);">
+        <td style="padding: 0.7rem 0.5rem;">
+          <div class="flex items-center gap-3">
+            ${u.avatar
+              ? `<img src="${escapeHtml(u.avatar)}" style="width: 32px; height: 32px; border-radius: 50%;" />`
+              : `<div style="width: 32px; height: 32px; border-radius: 50%; background: var(--bg-secondary); display: flex; align-items: center; justify-content: center;">👤</div>`
+            }
+            <span style="font-weight: 500;">${escapeHtml(u.name)}</span>
+          </div>
+        </td>
+        <td style="padding: 0.7rem 0.5rem; color: var(--text-muted);">${escapeHtml(u.email)}</td>
+        <td style="padding: 0.7rem 0.5rem;"><span class="badge">${u.views}</span></td>
+        <td style="padding: 0.7rem 0.5rem;"><span class="badge" style="background: rgba(244,180,0,0.18); color: #d97706;">★ ${u.stars}</span></td>
+        <td style="padding: 0.7rem 0.5rem;">
+          ${u.isOnline
+            ? `<span style="color: #34a853; font-weight: 600; font-size: 0.88rem;">● Online</span>`
+            : `<span style="color: var(--text-muted); font-size: 0.85rem;">${u.lastActiveAt ? new Date(u.lastActiveAt).toLocaleString() : 'Never'}</span>`
+          }
+        </td>
+      </tr>
+    `).join('');
+
+    pageInfo.textContent = `Showing ${filtered.length === 0 ? 0 : start + 1}-${Math.min(start + PAGE_SIZE, filtered.length)} of ${filtered.length} users (Page ${currentPage}/${totalPages})`;
+    prevBtn.disabled = currentPage <= 1;
+    nextBtn.disabled = currentPage >= totalPages;
+  }
+
+  searchInput.addEventListener('input', () => {
+    const q = searchInput.value.trim().toLowerCase();
+    filtered = q
+      ? allUsers.filter(u => (u.name && u.name.toLowerCase().includes(q)) || (u.email && u.email.toLowerCase().includes(q)))
+      : allUsers;
+    currentPage = 1;
+    render();
+  });
+
+  prevBtn.addEventListener('click', () => {
+    if (currentPage > 1) { currentPage--; render(); }
+  });
+  nextBtn.addEventListener('click', () => {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    if (currentPage < totalPages) { currentPage++; render(); }
+  });
+
+  render();
+</script>
+

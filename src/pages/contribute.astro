@@ -1,30 +1,463 @@
 ---
 import Layout from '../layouts/Layout.astro';
+import { getAllFolders, isFallbackMode } from '../lib/files';
+import { drizzle } from 'drizzle-orm/d1';
+import { donationsTable } from '../db/schema';
+import { desc, eq } from 'drizzle-orm';
+import { env } from 'cloudflare:workers';
 
-// Note: You can paste your actual Google Form link here
-const GOOGLE_FORM_LINK = "https://docs.google.com/forms/d/e/1FAIpQLSf7u3gTRAxoF77omCnSL9NyAPDfFYuXB74arbgRgK0u2LX4xQ/viewform?usp=dialog";
+const user = Astro.locals.user;
+const folders = await getAllFolders(env.DB as any);
+const fallback = isFallbackMode();
 
+const folderMap = new Map(folders.map(f => [f.id, f]));
+function getFolderPath(folderId: string | null): string {
+  if (!folderId) return 'Unknown Folder';
+  const parts: string[] = [];
+  let curr = folderMap.get(folderId);
+  let safety = 0;
+  while (curr && safety < 15) {
+    parts.unshift(curr.name);
+    curr = curr.parent === 'root' ? undefined : folderMap.get(curr.parent);
+    safety++;
+  }
+  return parts.join(' / ') || 'Unknown Folder';
+}
+
+let mySubmissions: any[] = [];
+if (user && !fallback) {
+  try {
+    const db = drizzle(env.DB as any);
+    mySubmissions = await db.select()
+      .from(donationsTable)
+      .where(eq(donationsTable.userId, user.id))
+      .orderBy(desc(donationsTable.submittedAt))
+      .limit(10)
+      .all();
+  } catch { /* ignore if D1 unavailable */ }
+}
+
+const foldersJson = JSON.stringify(folders.map(f => ({ id: f.id, name: f.name, parent: f.parent })));
+const uploadsEnabled = Boolean(env.APPS_SCRIPT_URL && env.APPS_SCRIPT_SECRET);
 ---
 
-<Layout title="Contribute Materials">
-  <div class="container" style="max-width: 800px; padding: 2rem 1rem;">
-    <div class="glass-panel" style="padding: 2rem; text-align: center;">
-      <span style="font-size: 3rem; display: block; margin-bottom: 1rem;">📤</span>
-      <h1 class="h2 text-gradient">Contribute Study Material</h1>
-      <p style="color: var(--text-muted); font-size: 1.1rem; line-height: 1.6; margin-bottom: 2rem;">
-        Have some great notes, PYQs, or syllabus files? Help out your fellow juniors and batchmates by contributing them to DDU MATERIAL! 
-      </p>
+<Layout title="Contribute Material">
+  <div class="container" style="max-width: 820px; padding: 1.5rem 1rem;">
+    <div class="glass-panel" style="padding: 2rem;">
+      <div style="text-align: center; margin-bottom: 2rem;">
+        <span style="font-size: 2.75rem; display: block; margin-bottom: 0.75rem;">📤</span>
+        <h1 class="h2 text-gradient" style="margin-bottom: 0.5rem;">Contribute Study Material</h1>
+        <p style="color: var(--text-secondary); font-size: 1rem; line-height: 1.6; max-width: 580px; margin: 0 auto;">
+          Share notes, PYQs, or lab manuals with your fellow DDU students. Choose the exact folder and get credited on the file!
+        </p>
+      </div>
 
-      <a href={GOOGLE_FORM_LINK} target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="display: inline-block; padding: 1rem 2rem; font-size: 1.1rem;">
-        Open Contribution Form
-      </a>
-      
-      <p style="color: var(--text-muted); font-size: 0.9rem; margin-top: 1rem;">
-        This will open a Google Form in a new tab.
-      </p>
+      {!user ? (
+        <div class="glass-panel" style="padding: 2rem; text-align: center; background: var(--bg-secondary);">
+          <p style="color: var(--text-secondary); margin-bottom: 1.25rem;">
+            Please log in with your Google account to upload materials and track your submissions.
+          </p>
+          {!fallback && (
+            <a href="/api/auth/google" class="btn btn-primary" style="padding: 0.7rem 1.5rem;">
+              Login with Google to Contribute
+            </a>
+          )}
+        </div>
+      ) : (
+        <>
+          <div id="contribute-alert" style="display: none; padding: 1rem 1.25rem; border-radius: var(--radius-md); margin-bottom: 1.5rem;"></div>
+
+          <form id="contribute-form" class="contrib-form">
+            <!-- Folder Picker -->
+            <div class="form-group">
+              <label class="form-label">1. Select Destination Folder *</label>
+              <div id="folder-cascade" style="display: flex; flex-direction: column; gap: 0.65rem;"></div>
+              <input type="hidden" id="targetFolderId" name="targetFolderId" required />
+              <div id="selected-path-preview" style="font-size: 0.85rem; color: var(--text-muted); margin-top: 0.25rem;"></div>
+            </div>
+
+            <!-- Material Name -->
+            <div class="form-group">
+              <label for="materialName" class="form-label">2. Material Title *</label>
+              <input
+                type="text"
+                id="materialName"
+                name="materialName"
+                class="form-input"
+                maxlength="150"
+                required
+                placeholder="e.g., DBMS Unit 3 Handwritten Notes or OS Sessional 1 2025"
+              />
+            </div>
+
+            <!-- Contributor Name -->
+            <div class="form-group">
+              <label for="contributorName" class="form-label">3. Contributor Credit</label>
+              <input
+                type="text"
+                id="contributorName"
+                name="contributorName"
+                class="form-input"
+                maxlength="80"
+                value={user.name}
+                placeholder="Your name (shown on the file card)"
+              />
+              <label style="display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--text-secondary); cursor: pointer; margin-top: 0.25rem;">
+                <input type="checkbox" id="anonymousCheckbox" />
+                <span>Post anonymously (hide my name on the site)</span>
+              </label>
+            </div>
+
+            <!-- Upload Mode Tabs -->
+            <div class="form-group">
+              <label class="form-label">4. Attach Material *</label>
+              <div class="mode-tabs">
+                <button type="button" class={`mode-tab ${uploadsEnabled ? 'active' : ''}`} data-mode="upload">
+                  📄 Upload File (Max 20 MB)
+                </button>
+                <button type="button" class={`mode-tab ${!uploadsEnabled ? 'active' : ''}`} data-mode="link">
+                  🔗 Paste Google Drive Link
+                </button>
+              </div>
+
+              <div id="upload-panel" style={`display: ${uploadsEnabled ? 'block' : 'none'}; margin-top: 0.75rem;`}>
+                {!uploadsEnabled && (
+                  <p style="font-size: 0.85rem; color: #e37400; margin-bottom: 0.5rem;">
+                    Direct file uploads are awaiting admin configuration—please use the Google Drive Link tab for now.
+                  </p>
+                )}
+                <input
+                  type="file"
+                  id="fileInput"
+                  class="form-input"
+                  accept=".pdf,.doc,.docx,.ppt,.pptx,.png,.jpg,.jpeg,.webp"
+                />
+                <span style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.35rem;">
+                  Allowed: PDF, Word, PowerPoint, PNG/JPG (up to 20 MB). Larger files? Use the Google Drive Link tab.
+                </span>
+              </div>
+
+              <div id="link-panel" style={`display: ${uploadsEnabled ? 'none' : 'block'}; margin-top: 0.75rem;`}>
+                <input
+                  type="url"
+                  id="driveLink"
+                  class="form-input"
+                  placeholder="https://drive.google.com/file/d/..."
+                />
+                <span style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.35rem;">
+                  Make sure sharing on Drive is set to <strong>"Anyone with the link can view"</strong>.
+                </span>
+              </div>
+            </div>
+
+            <!-- Optional Notes -->
+            <div class="form-group">
+              <label for="description" class="form-label">Notes for Reviewer (Optional)</label>
+              <textarea
+                id="description"
+                name="description"
+                class="form-input"
+                rows="3"
+                maxlength="500"
+                placeholder="Any extra context (e.g., year, professor, or if a new subfolder is needed)..."
+              ></textarea>
+            </div>
+
+            <div style="display: flex; justify-content: flex-end; margin-top: 0.5rem;">
+              <button type="submit" id="submitBtn" class="btn btn-primary" style="padding: 0.75rem 2rem; font-size: 1rem;">
+                Submit Material
+              </button>
+            </div>
+          </form>
+        </>
+      )}
     </div>
-    
-    <div class="mt-8">
-    </div>
+
+    {user && mySubmissions.length > 0 && (
+      <div class="glass-panel mt-8" style="padding: 1.5rem;">
+        <h2 class="h3 mb-4" style="border-bottom: 1px solid var(--border-color); padding-bottom: 0.5rem;">
+          Your Recent Contributions
+        </h2>
+        <div style="display: flex; flex-direction: column; gap: 0.75rem;">
+          {mySubmissions.map(sub => (
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.85rem 1rem; background: var(--bg-secondary); border-radius: var(--radius-md); border: 1px solid var(--border-color); flex-wrap: wrap;">
+              <div style="min-width: 0; flex: 1;">
+                <div style="font-weight: 600; color: var(--text-primary);">{sub.materialName}</div>
+                <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.15rem;">
+                  📁 {getFolderPath(sub.targetFolderId)} · By: {sub.contributorName || user.name}
+                </div>
+              </div>
+              <span class="badge" style={
+                sub.status === 'approved'
+                  ? 'background: rgba(52, 168, 83, 0.15); color: #34a853;'
+                  : sub.status === 'rejected'
+                  ? 'background: rgba(234, 67, 53, 0.15); color: #ea4335;'
+                  : 'background: rgba(244, 180, 0, 0.18); color: #d97706;'
+              }>
+                {sub.status}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    )}
   </div>
 </Layout>
+
+<style>
+  .contrib-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+  .form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+  .form-label {
+    font-weight: 600;
+    color: var(--text-primary);
+    font-size: 0.95rem;
+  }
+  .form-input {
+    width: 100%;
+    padding: 0.7rem 0.9rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 0.95rem;
+  }
+  .form-input:focus {
+    outline: none;
+    border-color: var(--accent-primary);
+  }
+  .mode-tabs {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .mode-tab {
+    flex: 1;
+    min-width: 180px;
+    padding: 0.65rem 1rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-weight: 500;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.15s;
+  }
+  .mode-tab.active {
+    background: rgba(26, 115, 232, 0.12);
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+    font-weight: 600;
+  }
+</style>
+
+<script is:inline define:vars={{ foldersJson, uploadsEnabled }}>
+  const folders = JSON.parse(foldersJson);
+  const cascadeEl = document.getElementById('folder-cascade');
+  const targetInput = document.getElementById('targetFolderId');
+  const pathPreview = document.getElementById('selected-path-preview');
+  const form = document.getElementById('contribute-form');
+  const alertBox = document.getElementById('contribute-alert');
+  const submitBtn = document.getElementById('submitBtn');
+  const anonCheckbox = document.getElementById('anonymousCheckbox');
+  const contributorInput = document.getElementById('contributorName');
+
+  let currentMode = uploadsEnabled ? 'upload' : 'link';
+
+  if (cascadeEl && targetInput) {
+    const selectedChain = [];
+
+    function getChildren(parentId) {
+      return folders.filter(f => f.parent === parentId);
+    }
+
+    function renderCascade(level, parentId) {
+      // Remove deeper dropdowns
+      while (cascadeEl.children.length > level) {
+        cascadeEl.removeChild(cascadeEl.lastChild);
+      }
+      selectedChain.length = level;
+
+      const children = getChildren(parentId);
+      if (children.length === 0) {
+        updateSelectedFolder();
+        return;
+      }
+
+      const select = document.createElement('select');
+      select.className = 'form-input';
+      const labels = ['Select Semester...', 'Select Subject / Folder...', 'Select Subfolder (Optional)...', 'Select Subfolder...'];
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = labels[Math.min(level, labels.length - 1)];
+      select.appendChild(placeholder);
+
+      children.forEach(c => {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = `📁 ${c.name}`;
+        select.appendChild(opt);
+      });
+
+      select.addEventListener('change', () => {
+        const val = select.value;
+        if (!val) {
+          renderCascade(level + 1, '__none__');
+          selectedChain[level] = null;
+          updateSelectedFolder();
+          return;
+        }
+        const node = folders.find(f => f.id === val);
+        selectedChain[level] = node;
+        renderCascade(level + 1, val);
+      });
+
+      cascadeEl.appendChild(select);
+      updateSelectedFolder();
+    }
+
+    function updateSelectedFolder() {
+      const valid = selectedChain.filter(Boolean);
+      const deepest = valid[valid.length - 1];
+      targetInput.value = deepest ? deepest.id : '';
+      if (pathPreview) {
+        pathPreview.textContent = valid.length > 0
+          ? `Destination: ${valid.map(v => v.name).join(' / ')}`
+          : '';
+      }
+    }
+
+    renderCascade(0, 'root');
+  }
+
+  // Toggle Anonymous
+  if (anonCheckbox && contributorInput) {
+    anonCheckbox.addEventListener('change', () => {
+      contributorInput.disabled = anonCheckbox.checked;
+    });
+  }
+
+  // Mode Tabs
+  document.querySelectorAll('.mode-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      currentMode = btn.dataset.mode;
+      document.querySelectorAll('.mode-tab').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('upload-panel').style.display = currentMode === 'upload' ? 'block' : 'none';
+      document.getElementById('link-panel').style.display = currentMode === 'link' ? 'block' : 'none';
+    });
+  });
+
+  function showAlert(msg, isError) {
+    if (!alertBox) return;
+    alertBox.style.display = 'block';
+    alertBox.style.background = isError ? 'rgba(234, 67, 53, 0.12)' : 'rgba(52, 168, 83, 0.12)';
+    alertBox.style.border = isError ? '1px solid rgba(234, 67, 53, 0.35)' : '1px solid rgba(52, 168, 83, 0.35)';
+    alertBox.style.color = isError ? '#ea4335' : '#22c55e';
+    alertBox.textContent = msg;
+    alertBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const commaIdx = result.indexOf(',');
+        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () => reject(new Error('Failed to read file.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  if (form) {
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!targetInput.value) {
+        showAlert('Please select at least a Semester / Folder destination.', true);
+        return;
+      }
+
+      const materialName = document.getElementById('materialName').value.trim();
+      const contributorName = contributorInput.value.trim();
+      const anonymous = anonCheckbox.checked;
+      const description = document.getElementById('description').value.trim();
+
+      const payload = {
+        mode: currentMode,
+        targetFolderId: targetInput.value,
+        materialName,
+        contributorName,
+        anonymous,
+        description
+      };
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Submitting...';
+
+      try {
+        if (currentMode === 'upload') {
+          const fileInput = document.getElementById('fileInput');
+          const file = fileInput.files && fileInput.files[0];
+          if (!file) {
+            showAlert('Please choose a file to upload.', true);
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Submit Material';
+            return;
+          }
+          if (file.size > 20 * 1024 * 1024) {
+            showAlert('File is larger than 20 MB. Please use the Google Drive Link tab.', true);
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Submit Material';
+            return;
+          }
+          submitBtn.textContent = 'Uploading to Drive staging...';
+          payload.fileBase64 = await fileToBase64(file);
+          payload.mimeType = file.type || 'application/pdf';
+          payload.originalFileName = file.name;
+          payload.byteSize = file.size;
+        } else {
+          const driveLink = document.getElementById('driveLink').value.trim();
+          if (!driveLink) {
+            showAlert('Please paste a Google Drive link.', true);
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Submit Material';
+            return;
+          }
+          payload.driveLink = driveLink;
+        }
+
+        const res = await fetch('/api/contribute', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+
+        if (!res.ok || !data.success) {
+          showAlert(data.error || 'Submission failed.', true);
+        } else {
+          showAlert('✅ ' + (data.message || 'Submitted successfully!'), false);
+          form.reset();
+          if (anonCheckbox) contributorInput.disabled = false;
+          setTimeout(() => window.location.reload(), 1500);
+        }
+      } catch (err) {
+        showAlert('Network error while submitting. Please try again.', true);
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Submit Material';
+      }
+    });
+  }
+</script>

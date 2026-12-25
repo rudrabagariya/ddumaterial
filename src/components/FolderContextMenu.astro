@@ -37,7 +37,7 @@
     border: none;
     padding: 0.75rem 1rem;
     font-size: 0.95rem;
-    color: var(--text-color);
+    color: var(--text-primary);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -83,8 +83,75 @@
   const toastText = document.getElementById('toast-text');
   const toastSpinner = document.getElementById('toast-spinner');
 
+  let currentFolderId = '';
   let currentFolderName = '';
-  let currentFiles = [];
+
+  async function downloadFolderZip(folderId: string, folderName: string) {
+    if (!folderId) return;
+
+    if (toast && toastText && toastSpinner) {
+      toast.style.display = 'block';
+      toastSpinner.textContent = '⏳';
+      toastText.textContent = 'Loading folder files...';
+    }
+
+    try {
+      const listRes = await fetch(`/api/folder-files?id=${encodeURIComponent(folderId)}`);
+      if (!listRes.ok) throw new Error('Failed to fetch folder contents');
+      const data: any = await listRes.json();
+      const files = data.files || [];
+
+      if (files.length === 0) {
+        if (toast) toast.style.display = 'none';
+        alert('This folder is empty!');
+        return;
+      }
+
+      if (toastText) toastText.textContent = `Zipping ${files.length} files...`;
+
+      const zip = new JSZip();
+      const batchSize = 5;
+      let completed = 0;
+
+      for (let i = 0; i < files.length; i += batchSize) {
+        const batch = files.slice(i, i + batchSize);
+        await Promise.all(batch.map(async (file: any) => {
+          const res = await fetch(`/api/proxy?id=${file.id}`);
+          if (!res.ok) throw new Error(`Failed to fetch ${file.name}`);
+          const blob = await res.blob();
+          const fileName = file.name.endsWith('.pdf') ? file.name : `${file.name}.pdf`;
+          zip.file(fileName, blob);
+        }));
+
+        completed += batch.length;
+        if (toastText) toastText.textContent = `Downloaded ${completed} of ${files.length}...`;
+      }
+
+      if (toastText && toastSpinner) {
+        toastText.textContent = 'Compressing and Saving...';
+        toastSpinner.textContent = '📦';
+      }
+
+      const zipContent = await zip.generateAsync({ type: 'blob' });
+      saveAs(zipContent, `${folderName || 'folder'}.zip`);
+
+      if (toastText && toastSpinner) {
+        toastText.textContent = 'Done!';
+        toastSpinner.textContent = '✅';
+      }
+      setTimeout(() => { if (toast) toast.style.display = 'none'; }, 3000);
+    } catch (error) {
+      console.error('ZIP Error:', error);
+      if (toastText && toastSpinner) {
+        toastText.textContent = 'Download Failed!';
+        toastSpinner.textContent = '❌';
+      }
+      setTimeout(() => { if (toast) toast.style.display = 'none'; }, 4000);
+    }
+  }
+
+  // Expose helper for mobile ZIP button
+  (window as any).downloadFolderZip = downloadFolderZip;
 
   // Hide context menu on click anywhere else
   document.addEventListener('click', (e) => {
@@ -92,7 +159,7 @@
       contextMenu.style.display = 'none';
     }
   });
-  
+
   // Hide on scroll
   document.addEventListener('scroll', () => {
     if (contextMenu) contextMenu.style.display = 'none';
@@ -102,21 +169,17 @@
   document.addEventListener('contextmenu', (e) => {
     const target = e.target as HTMLElement;
     const folderCard = target.closest('.context-folder');
-    
-    if (folderCard && contextMenu) {
-      e.preventDefault(); // Prevent standard browser context menu
-      
-      // Grab data
-      currentFolderName = folderCard.getAttribute('data-folder-name') || 'folder';
-      currentFiles = JSON.parse(folderCard.getAttribute('data-files') || '[]');
 
-      // Position the menu
+    if (folderCard && contextMenu) {
+      e.preventDefault();
+      currentFolderId = folderCard.getAttribute('data-folder-id') || '';
+      currentFolderName = folderCard.getAttribute('data-folder-name') || 'folder';
+
       contextMenu.style.display = 'block';
-      
-      // Keep it within screen bounds
+
       let x = e.pageX;
       let y = e.pageY;
-      
+
       if (x + contextMenu.offsetWidth > window.innerWidth) {
         x = window.innerWidth - contextMenu.offsetWidth - 10;
       }
@@ -129,65 +192,24 @@
     }
   });
 
-  // Handle Download Click
+  // Handle Desktop Context Menu Click
   if (downloadBtn) {
-    downloadBtn.addEventListener('click', async () => {
+    downloadBtn.addEventListener('click', () => {
       if (contextMenu) contextMenu.style.display = 'none';
-      if (currentFiles.length === 0) {
-        alert("This folder is empty!");
-        return;
-      }
-
-      // Show toast
-      if (toast && toastText && toastSpinner) {
-        toast.style.display = 'block';
-        toastSpinner.textContent = '⏳';
-        toastText.textContent = `Zipping ${currentFiles.length} files...`;
-      }
-
-      try {
-        const zip = new JSZip();
-
-        // Batch download to prevent overwhelming the browser/server
-        const batchSize = 5;
-        let completed = 0;
-
-        for (let i = 0; i < currentFiles.length; i += batchSize) {
-          const batch = currentFiles.slice(i, i + batchSize);
-          await Promise.all(batch.map(async (file: any) => {
-            const res = await fetch(`/api/proxy?id=${file.id}`);
-            if (!res.ok) throw new Error(`Failed to fetch ${file.name}`);
-            const blob = await res.blob();
-            const fileName = file.name.endsWith('.pdf') ? file.name : `${file.name}.pdf`;
-            zip.file(fileName, blob);
-          }));
-          
-          completed += batch.length;
-          if (toastText) toastText.textContent = `Downloaded ${completed} of ${currentFiles.length}...`;
-        }
-
-        if (toastText && toastSpinner) {
-          toastText.textContent = 'Compressing and Saving...';
-          toastSpinner.textContent = '📦';
-        }
-
-        const zipContent = await zip.generateAsync({ type: 'blob' });
-        saveAs(zipContent, `${currentFolderName}.zip`);
-
-        if (toastText && toastSpinner) {
-          toastText.textContent = 'Done!';
-          toastSpinner.textContent = '✅';
-        }
-        setTimeout(() => { if (toast) toast.style.display = 'none'; }, 3000);
-
-      } catch (error) {
-        console.error("ZIP Error:", error);
-        if (toastText && toastSpinner) {
-          toastText.textContent = 'Download Failed!';
-          toastSpinner.textContent = '❌';
-        }
-        setTimeout(() => { if (toast) toast.style.display = 'none'; }, 4000);
-      }
+      downloadFolderZip(currentFolderId, currentFolderName);
     });
   }
+
+  // Handle Mobile/Touch ZIP button Click
+  document.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    const zipBtn = target.closest('.folder-zip-btn');
+    if (zipBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const folderId = zipBtn.getAttribute('data-folder-id') || '';
+      const folderName = zipBtn.getAttribute('data-folder-name') || 'folder';
+      downloadFolderZip(folderId, folderName);
+    }
+  });
 </script>

@@ -31,6 +31,7 @@ if (user) {
           createdAt: Date.now()
         });
       }
+      return Astro.redirect(`/view/${id}`);
     } else {
       // Record view history on GET
       await db.delete(recentlyViewedTable).where(and(eq(recentlyViewedTable.userId, user.id), eq(recentlyViewedTable.fileId, id)));
@@ -97,13 +98,18 @@ if (driveMatch && driveMatch[1]) {
           ))}
           <li class="flex items-center gap-2">
             <span>/</span>
-            <span class="font-medium" style="color: white; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px;">{file.name}</span>
+            <span class="font-medium" style="color: var(--text-primary); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px;">{file.name}</span>
           </li>
         </ol>
       </nav>
       
-      <div class="flex items-center justify-between gap-4 mb-4">
-        <h1 class="h2 text-gradient" style="margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{file.name}</h1>
+      <div class="flex items-center justify-between gap-4 mb-4 flex-wrap">
+        <div style="min-width: 0; flex: 1;">
+          <h1 class="h2 text-gradient" style="margin: 0; word-break: break-word;">{file.name}</h1>
+          {file.contributorName && (
+            <span class="badge mt-2" style="margin-top: 0.4rem;">Contributed by {file.contributorName}</span>
+          )}
+        </div>
         <div class="flex gap-2">
           <button id="fullscreen-btn" class="btn btn-outline" style="padding: 0.5rem 1rem;">
             ⛶ Full Screen
@@ -115,7 +121,25 @@ if (driveMatch && driveMatch[1]) {
       </div>
     </div>
 
-    <div id="pdf-container" class="glass-panel" style="padding: 0.5rem; height: 90vh; min-height: 800px; border-radius: 12px; overflow: hidden; position: relative; background: #f8f9fa;">
+    <style>
+      .pdf-viewer-box {
+        padding: 0.5rem;
+        height: 82vh;
+        min-height: 700px;
+        border-radius: 12px;
+        overflow: hidden;
+        position: relative;
+        background: var(--bg-secondary);
+      }
+      @media (max-width: 768px) {
+        .pdf-viewer-box {
+          height: 65vh;
+          min-height: 420px;
+        }
+      }
+    </style>
+
+    <div id="pdf-container" class="glass-panel pdf-viewer-box">
       <!-- Masking Div to block the Google Drive Pop-out button -->
       <div style="position: absolute; top: 0.5rem; right: 0.5rem; width: 60px; height: 60px; background: transparent; z-index: 10;"></div>
       <iframe 
@@ -142,17 +166,17 @@ if (driveMatch && driveMatch[1]) {
       <h3 class="h3 mb-6" style="border-bottom: 1px solid var(--border-color); padding-bottom: 0.5rem;">Community Discussion</h3>
       
       {user ? (
-        <form method="POST" class="mb-8" style="background: white; padding: 1.5rem; border-radius: 8px; border: 1px solid var(--border-color);">
+        <form method="POST" class="glass-panel mb-8" style="background: var(--bg-secondary); padding: 1.5rem; border-radius: 8px;">
           <div class="flex gap-4">
             <img src={user.avatarUrl} style="width: 40px; height: 40px; border-radius: 50%;" />
             <div style="flex: 1;">
-              <textarea name="content" required placeholder="Ask a question or share a note about this file..." style="width: 100%; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; resize: vertical; min-height: 80px; font-family: inherit; font-size: 0.95rem;"></textarea>
+              <textarea name="content" required placeholder="Ask a question or share a note about this file..." style="width: 100%; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; resize: vertical; min-height: 80px; font-family: inherit; font-size: 0.95rem; background: var(--bg-primary); color: var(--text-primary);"></textarea>
               <button type="submit" class="btn btn-primary mt-2">Post Comment</button>
             </div>
           </div>
         </form>
       ) : (
-        <div class="mb-8 text-center" style="background: #f8f9fa; padding: 2rem; border-radius: 8px; border: 1px solid var(--border-color);">
+        <div class="glass-panel mb-8 text-center" style="background: var(--bg-secondary); padding: 2rem; border-radius: 8px;">
           <p class="mb-4" style="color: var(--text-muted);">Log in to ask questions, share notes, and join the discussion.</p>
           <a href="/api/auth/google" class="btn btn-primary">Login with Google</a>
         </div>
@@ -160,11 +184,11 @@ if (driveMatch && driveMatch[1]) {
 
       <div class="comments-list flex flex-col gap-4">
         {comments.map((comment: any) => (
-          <div class="flex gap-4" style="background: white; padding: 1rem; border-radius: 8px; border: 1px solid var(--border-color);">
+          <div class="glass-panel flex gap-4" style="background: var(--bg-secondary); padding: 1rem; border-radius: 8px;">
             <img src={comment.userAvatar} style="width: 40px; height: 40px; border-radius: 50%;" />
             <div>
               <div class="flex items-center gap-2 mb-1">
-                <span style="font-weight: 500;">{comment.userName}</span>
+                <span style="font-weight: 500; color: var(--text-primary);">{comment.userName}</span>
                 <span style="font-size: 0.8rem; color: var(--text-muted);">{new Date(comment.createdAt).toLocaleDateString()}</span>
               </div>
               <p style="color: var(--text-primary); white-space: pre-wrap;">{comment.content}</p>

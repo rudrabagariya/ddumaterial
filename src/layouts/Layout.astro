@@ -53,13 +53,14 @@ const fallback = isFallbackMode();
 
 		{Astro.locals.user && (
 			<script>
-				// Ping the server every 30 seconds to show as "Live" on the admin dashboard
-				setInterval(() => {
-					fetch('/api/ping', { method: 'POST' }).catch(() => {});
-				}, 30000);
-				
-				// Also send a ping immediately on page load
-				fetch('/api/ping', { method: 'POST' }).catch(() => {});
+				// Ping every 4 minutes while the tab is visible to keep D1 writes low
+				const sendPing = () => {
+					if (document.visibilityState === 'visible') {
+						fetch('/api/ping', { method: 'POST' }).catch(() => {});
+					}
+				};
+				setInterval(sendPing, 240000);
+				sendPing();
 			</script>
 		)}
 

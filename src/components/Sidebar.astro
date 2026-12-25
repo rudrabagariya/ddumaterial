@@ -1,5 +1,7 @@
 ---
+import { isAdmin } from '../lib/admin';
 const pathname = new URL(Astro.request.url).pathname;
+const showAdmin = isAdmin(Astro.locals.user);
 ---
 <div id="sidebar-overlay" class="sidebar-overlay"></div>
 <aside class="sidebar" id="app-sidebar">
@@ -38,6 +40,12 @@ const pathname = new URL(Astro.request.url).pathname;
       <span class="nav-icon">📜</span>
       <span class="nav-label">Terms</span>
     </a>
+    {showAdmin && (
+      <a href="/admin" class={`nav-item ${pathname.startsWith('/admin') ? 'active' : ''}`}>
+        <span class="nav-icon">⚙️</span>
+        <span class="nav-label">Admin Portal</span>
+      </a>
+    )}
   </nav>
 </aside>
 

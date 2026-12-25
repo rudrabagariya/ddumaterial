@@ -217,8 +217,16 @@ a:hover {
 }
 
 .btn-outline:hover {
-  background: #f4fafe;
-  border-color: #d2e3fc;
+  background: var(--bg-glass-hover);
+  border-color: var(--border-focus);
+}
+
+.card-title-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
 }
 
 /* Badges */

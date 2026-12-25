@@ -1,0 +1,267 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import AdminNav from '../../components/AdminNav.astro';
+import { drizzle } from 'drizzle-orm/d1';
+import { desc, eq } from 'drizzle-orm';
+import { commentsTable, feedbackTable, filesTable, userTable } from '../../db/schema';
+import { isAdmin, getAdminCounts } from '../../lib/admin';
+import { env } from 'cloudflare:workers';
+
+if (!isAdmin(Astro.locals.user)) {
+  return new Response('Unauthorized - Admins Only', { status: 403 });
+}
+
+const db = drizzle(env.DB as any);
+const [counts, recentComments, userFeedback] = await Promise.all([
+  getAdminCounts(env.DB as any),
+
+  db.select({
+    id: commentsTable.id,
+    content: commentsTable.content,
+    createdAt: commentsTable.createdAt,
+    fileId: commentsTable.fileId,
+    fileName: filesTable.name,
+    userName: userTable.name,
+    userEmail: userTable.email
+  })
+    .from(commentsTable)
+    .leftJoin(userTable, eq(commentsTable.userId, userTable.id))
+    .leftJoin(filesTable, eq(commentsTable.fileId, filesTable.id))
+    .orderBy(desc(commentsTable.createdAt))
+    .limit(40)
+    .all(),
+
+  db.select({
+    id: feedbackTable.id,
+    category: feedbackTable.category,
+    message: feedbackTable.message,
+    status: feedbackTable.status,
+    submittedAt: feedbackTable.submittedAt,
+    userEmail: userTable.email
+  })
+    .from(feedbackTable)
+    .leftJoin(userTable, eq(feedbackTable.userId, userTable.id))
+    .orderBy(desc(feedbackTable.submittedAt))
+    .limit(50)
+    .all()
+]);
+---
+
+<Layout title="Admin - Community & Feedback">
+  <div class="container" style="max-width: 1200px;">
+    <AdminNav
+      active="community"
+      pendingContributions={counts.pendingContributions}
+      openFeedback={counts.openFeedback}
+    />
+
+    <div class="community-grid">
+      <!-- Comments Moderation -->
+      <div class="glass-panel" style="padding: 1.5rem;">
+        <h2 class="h3 mb-4" style="border-bottom: 1px solid var(--border-color); padding-bottom: 0.5rem;">
+          💭 Recent Comments ({recentComments.length})
+        </h2>
+        {recentComments.length === 0 ? (
+          <p style="color: var(--text-muted); text-align: center; padding: 2rem 0;">No comments posted yet.</p>
+        ) : (
+          <div class="flex flex-col gap-3">
+            {recentComments.map(c => (
+              <div class="mod-card" data-comment-id={c.id}>
+                <div class="flex justify-between items-start gap-2 mb-1">
+                  <div style="font-size: 0.85rem;">
+                    <strong>{c.userName || 'Unknown'}</strong>
+                    <span style="color: var(--text-muted);"> ({c.userEmail || 'N/A'})</span>
+                  </div>
+                  <span style="font-size: 0.75rem; color: var(--text-muted); white-space: nowrap;">
+                    {new Date(c.createdAt).toLocaleDateString()}
+                  </span>
+                </div>
+                <p style="margin: 0.35rem 0 0.65rem 0; font-size: 0.92rem; white-space: pre-wrap; color: var(--text-primary);">
+                  {c.content}
+                </p>
+                <div class="flex justify-between items-center gap-2 flex-wrap" style="border-top: 1px solid var(--border-color); padding-top: 0.5rem;">
+                  <a href={`/view/${c.fileId}`} target="_blank" style="font-size: 0.8rem;">
+                    📄 {c.fileName || c.fileId}
+                  </a>
+                  <button type="button" class="btn btn-outline delete-comment-btn" data-id={c.id} style="padding: 0.25rem 0.6rem; font-size: 0.78rem; color: #ea4335; border-color: rgba(234,67,53,0.4);">
+                    🗑️ Delete
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <!-- Feedback & Requests -->
+      <div class="glass-panel" style="padding: 1.5rem;">
+        <div class="flex justify-between items-center gap-2 mb-4 flex-wrap" style="border-bottom: 1px solid var(--border-color); padding-bottom: 0.5rem;">
+          <h2 class="h3" style="margin: 0;">💬 Feedback & Requests ({userFeedback.length})</h2>
+          <select id="feedback-filter" style="padding: 0.35rem 0.6rem; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-primary); font-size: 0.85rem;">
+            <option value="all">All</option>
+            <option value="new">New Only</option>
+            <option value="reviewed">Reviewed</option>
+            <option value="resolved">Resolved</option>
+          </select>
+        </div>
+
+        {userFeedback.length === 0 ? (
+          <p style="color: var(--text-muted); text-align: center; padding: 2rem 0;">No feedback received yet.</p>
+        ) : (
+          <div class="flex flex-col gap-3" id="feedback-list">
+            {userFeedback.map(fb => (
+              <div class="mod-card feedback-item" data-id={fb.id} data-status={fb.status}>
+                <div class="flex justify-between items-center gap-2 mb-2">
+                  <div class="flex items-center gap-2">
+                    <span class="badge" style={
+                      fb.category === 'bug'
+                        ? 'background: rgba(234, 67, 53, 0.15); color: #ea4335;'
+                        : fb.category === 'request'
+                        ? 'background: rgba(66, 133, 244, 0.15); color: #4285f4;'
+                        : 'background: rgba(52, 168, 83, 0.15); color: #34a853;'
+                    }>
+                      {fb.category}
+                    </span>
+                    <span class="badge status-badge" style={
+                      fb.status === 'resolved'
+                        ? 'background: rgba(52, 168, 83, 0.15); color: #34a853;'
+                        : fb.status === 'reviewed'
+                        ? 'background: rgba(244, 180, 0, 0.18); color: #d97706;'
+                        : 'background: rgba(26, 115, 232, 0.12); color: #1a73e8;'
+                    }>
+                      {fb.status}
+                    </span>
+                  </div>
+                  <span style="font-size: 0.75rem; color: var(--text-muted);">
+                    {new Date(fb.submittedAt).toLocaleDateString()}
+                  </span>
+                </div>
+
+                <p style="margin: 0 0 0.65rem 0; font-size: 0.92rem; line-height: 1.5; white-space: pre-wrap;">
+                  {fb.message}
+                </p>
+
+                <div class="flex justify-between items-center gap-2 flex-wrap" style="border-top: 1px solid var(--border-color); padding-top: 0.5rem;">
+                  <span style="font-size: 0.78rem; color: var(--text-muted);">
+                    From: {fb.userEmail || 'Anonymous'}
+                  </span>
+                  <div class="flex gap-2">
+                    {fb.status !== 'reviewed' && (
+                      <button type="button" class="btn btn-outline fb-status-btn" data-status="reviewed" style="padding: 0.25rem 0.55rem; font-size: 0.76rem;">
+                        Mark Reviewed
+                      </button>
+                    )}
+                    {fb.status !== 'resolved' && (
+                      <button type="button" class="btn btn-primary fb-status-btn" data-status="resolved" style="padding: 0.25rem 0.55rem; font-size: 0.76rem;">
+                        ✓ Resolve
+                      </button>
+                    )}
+                    <button type="button" class="btn btn-outline fb-delete-btn" style="padding: 0.25rem 0.55rem; font-size: 0.76rem; color: #ea4335; border-color: rgba(234,67,53,0.4);">
+                      🗑️
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  </div>
+</Layout>
+
+<style>
+  .community-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 1.5rem;
+  }
+  .mod-card {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 0.9rem 1rem;
+  }
+</style>
+
+<script is:inline>
+  // Delete comment
+  document.querySelectorAll('.delete-comment-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('Delete this comment permanently?')) return;
+      const id = btn.dataset.id;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/admin/comments', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id })
+        });
+        if (res.ok) {
+          btn.closest('.mod-card').remove();
+        } else {
+          alert('Failed to delete comment.');
+          btn.disabled = false;
+        }
+      } catch {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  // Feedback filter
+  const filterSelect = document.getElementById('feedback-filter');
+  if (filterSelect) {
+    filterSelect.addEventListener('change', () => {
+      const val = filterSelect.value;
+      document.querySelectorAll('.feedback-item').forEach(card => {
+        card.style.display = (val === 'all' || card.dataset.status === val) ? 'block' : 'none';
+      });
+    });
+  }
+
+  // Feedback status updates
+  document.querySelectorAll('.fb-status-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const card = btn.closest('.feedback-item');
+      const id = card.dataset.id;
+      const status = btn.dataset.status;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/admin/feedback', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, status })
+        });
+        if (res.ok) {
+          window.location.reload();
+        } else {
+          btn.disabled = false;
+        }
+      } catch {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  document.querySelectorAll('.fb-delete-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('Delete this feedback entry?')) return;
+      const card = btn.closest('.feedback-item');
+      const id = card.dataset.id;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/admin/feedback', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id })
+        });
+        if (res.ok) card.remove();
+        else btn.disabled = false;
+      } catch {
+        btn.disabled = false;
+      }
+    });
+  });
+</script>
+

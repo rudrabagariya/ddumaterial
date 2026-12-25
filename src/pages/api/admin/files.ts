@@ -23,7 +23,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
   }
 
   const body = await request.json();
-  const { id, type, name, parent, url, size, mimeType } = body;
+  const { id, type, name, parent, url, size, mimeType, contributorName } = body;
 
   if (!id || !type || !name || !parent) {
     return new Response(JSON.stringify({ error: 'Missing required fields: id, type, name, parent' }), {
@@ -40,9 +40,10 @@ export const POST: APIRoute = async ({ request, locals }) => {
       type,
       name,
       parent,
-      url: url || null,
+      url: url || (type === 'file' ? `https://drive.google.com/file/d/${id}/view` : null),
       size: size || null,
       mimeType: mimeType || null,
+      contributorName: contributorName || null,
       addedAt: Date.now()
     });
 
@@ -117,16 +118,16 @@ export const DELETE: APIRoute = async ({ request, locals }) => {
   }
 };
 
-/** Rename a file or folder */
+/** Edit a file or folder (rename, update URL/size/contributor, or move parent) */
 export const PUT: APIRoute = async ({ request, locals }) => {
   if (!isAdmin(locals)) {
     return new Response('Unauthorized', { status: 403 });
   }
 
   const body = await request.json();
-  const { id, name } = body;
+  const { id, name, url, size, parent, contributorName } = body;
 
-  if (!id || !name) {
+  if (!id || !name || !String(name).trim()) {
     return new Response(JSON.stringify({ error: 'Missing required fields: id, name' }), {
       status: 400,
       headers: { 'Content-Type': 'application/json' }
@@ -136,11 +137,60 @@ export const PUT: APIRoute = async ({ request, locals }) => {
   const db = drizzle(env.DB as any);
 
   try {
-    await db.update(filesTable).set({ name }).where(eq(filesTable.id, id));
+    const existing = await db.select().from(filesTable).where(eq(filesTable.id, id)).get();
+    if (!existing) {
+      return new Response(JSON.stringify({ error: 'Item not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+
+    const updates: Record<string, any> = {
+      name: String(name).trim()
+    };
+
+    if (parent !== undefined && parent !== null && String(parent).trim() !== '') {
+      const targetParent = String(parent).trim();
+      if (targetParent === id) {
+        return new Response(JSON.stringify({ error: 'A folder cannot be moved inside itself.' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      // Prevent circular folder nesting when moving a folder
+      if (existing.type === 'folder' && targetParent !== 'root') {
+        const allFolders = await db.select({ id: filesTable.id, parent: filesTable.parent })
+          .from(filesTable)
+          .where(eq(filesTable.type, 'folder'))
+          .all();
+        const folderMap = new Map(allFolders.map(f => [f.id, f.parent]));
+        let curr: string | undefined = targetParent;
+        let safety = 0;
+        while (curr && curr !== 'root' && safety < 50) {
+          if (curr === id) {
+            return new Response(JSON.stringify({ error: 'Cannot move a folder into one of its own subfolders.' }), {
+              status: 400,
+              headers: { 'Content-Type': 'application/json' }
+            });
+          }
+          curr = folderMap.get(curr);
+          safety++;
+        }
+      }
+      updates.parent = targetParent;
+    }
+
+    if (existing.type === 'file') {
+      if (url !== undefined) updates.url = url ? String(url).trim() : null;
+      if (size !== undefined) updates.size = size ? String(size).trim() : null;
+      if (contributorName !== undefined) updates.contributorName = contributorName ? String(contributorName).trim() : null;
+    }
+
+    await db.update(filesTable).set(updates).where(eq(filesTable.id, id));
     
     invalidateCache();
 
-    return new Response(JSON.stringify({ success: true, message: `Renamed to: ${name}` }), {
+    return new Response(JSON.stringify({ success: true, message: `Updated: ${updates.name}` }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' }
     });

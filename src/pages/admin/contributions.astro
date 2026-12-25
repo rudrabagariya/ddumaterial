@@ -1,0 +1,298 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import AdminNav from '../../components/AdminNav.astro';
+import { drizzle } from 'drizzle-orm/d1';
+import { desc, eq } from 'drizzle-orm';
+import { donationsTable, userTable } from '../../db/schema';
+import { isAdmin, getAdminCounts } from '../../lib/admin';
+import { getAllFolders } from '../../lib/files';
+import { env } from 'cloudflare:workers';
+
+if (!isAdmin(Astro.locals.user)) {
+  return new Response('Unauthorized - Admins Only', { status: 403 });
+}
+
+const db = drizzle(env.DB as any);
+const [counts, folders, allSubmissions] = await Promise.all([
+  getAdminCounts(env.DB as any),
+  getAllFolders(env.DB as any),
+  db.select({
+    id: donationsTable.id,
+    materialName: donationsTable.materialName,
+    driveLink: donationsTable.driveLink,
+    driveFileId: donationsTable.driveFileId,
+    targetFolderId: donationsTable.targetFolderId,
+    contributorName: donationsTable.contributorName,
+    fileSize: donationsTable.fileSize,
+    description: donationsTable.description,
+    status: donationsTable.status,
+    submittedAt: donationsTable.submittedAt,
+    userName: userTable.name,
+    userEmail: userTable.email
+  })
+    .from(donationsTable)
+    .leftJoin(userTable, eq(donationsTable.userId, userTable.id))
+    .orderBy(desc(donationsTable.submittedAt))
+    .limit(60)
+    .all()
+]);
+
+const folderMap = new Map(folders.map(f => [f.id, f]));
+function getFolderPath(folderId: string | null): string {
+  if (!folderId) return 'Not selected';
+  const parts: string[] = [];
+  let curr = folderMap.get(folderId);
+  let safety = 0;
+  while (curr && safety < 15) {
+    parts.unshift(curr.name);
+    curr = curr.parent === 'root' ? undefined : folderMap.get(curr.parent);
+    safety++;
+  }
+  return parts.join(' / ') || 'Unknown Folder';
+}
+
+const folderOptions = folders
+  .map(f => ({ id: f.id, path: getFolderPath(f.id) }))
+  .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
+
+const pendingList = allSubmissions.filter(s => s.status === 'pending');
+const historyList = allSubmissions.filter(s => s.status !== 'pending');
+---
+
+<Layout title="Admin - Contributions">
+  <div class="container" style="max-width: 1200px;">
+    <AdminNav
+      active="contributions"
+      pendingContributions={counts.pendingContributions}
+      openFeedback={counts.openFeedback}
+    />
+
+    <!-- Pending Queue -->
+    <div class="glass-panel mb-8" style="padding: 1.5rem;">
+      <div class="flex items-center justify-between gap-4 mb-4" style="border-bottom: 1px solid var(--border-color); padding-bottom: 0.75rem;">
+        <h2 class="h3" style="margin: 0;">📥 Pending Approval Queue ({pendingList.length})</h2>
+      </div>
+
+      {pendingList.length === 0 ? (
+        <p style="color: var(--text-muted); text-align: center; padding: 2rem 0;">
+          All caught up! No pending contributions right now.
+        </p>
+      ) : (
+        <div class="flex flex-col gap-4" id="pending-queue">
+          {pendingList.map(item => {
+            const previewUrl = item.driveFileId
+              ? `https://drive.google.com/file/d/${item.driveFileId}/preview`
+              : null;
+            return (
+              <div class="contrib-card" data-id={item.id}>
+                <div class="flex justify-between items-start gap-4 flex-wrap mb-3">
+                  <div>
+                    <div style="font-size: 0.82rem; color: var(--text-muted);">
+                      Submitted by <strong>{item.userName || 'User'}</strong> ({item.userEmail || 'N/A'}) · {new Date(item.submittedAt).toLocaleString()}
+                      {item.fileSize && ` · ${item.fileSize}`}
+                    </div>
+                  </div>
+                  <div class="flex gap-2">
+                    <a href={item.driveLink} target="_blank" rel="noopener noreferrer" class="btn btn-outline" style="padding: 0.35rem 0.75rem; font-size: 0.82rem;">
+                      ↗ Open in Drive
+                    </a>
+                    {previewUrl && (
+                      <button type="button" class="btn btn-outline toggle-preview-btn" data-preview={previewUrl} style="padding: 0.35rem 0.75rem; font-size: 0.82rem;">
+                        👁️ Preview
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div class="contrib-fields-grid">
+                  <div>
+                    <label class="field-lbl">Material Title</label>
+                    <input type="text" class="field-input edit-name" value={item.materialName} />
+                  </div>
+                  <div>
+                    <label class="field-lbl">Contributor Credit</label>
+                    <input type="text" class="field-input edit-contributor" value={item.contributorName || item.userName || ''} placeholder="Anonymous" />
+                  </div>
+                  <div>
+                    <label class="field-lbl">Destination Folder</label>
+                    <select class="field-input edit-folder">
+                      <option value="">Select folder...</option>
+                      {folderOptions.map(opt => (
+                        <option value={opt.id} selected={opt.id === item.targetFolderId}>
+                          {opt.path}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {item.description && (
+                  <p style="margin: 0.75rem 0 0 0; font-size: 0.88rem; color: var(--text-secondary); background: var(--bg-primary); padding: 0.6rem 0.8rem; border-radius: 6px; border: 1px solid var(--border-color);">
+                    <strong>Note:</strong> {item.description}
+                  </p>
+                )}
+
+                <div class="preview-box" style="display: none; margin-top: 0.85rem;"></div>
+
+                <div class="flex justify-end gap-3 mt-4">
+                  <button type="button" class="btn btn-outline reject-btn" style="color: #ea4335; border-color: rgba(234, 67, 53, 0.4);">
+                    ❌ Reject
+                  </button>
+                  <button type="button" class="btn btn-primary approve-btn">
+                    ✅ Approve & Publish
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+
+    <!-- History -->
+    <div class="glass-panel" style="padding: 1.5rem;">
+      <h2 class="h3 mb-4" style="border-bottom: 1px solid var(--border-color); padding-bottom: 0.5rem;">
+        Recent Review History
+      </h2>
+      {historyList.length === 0 ? (
+        <p style="color: var(--text-muted);">No reviewed submissions yet.</p>
+      ) : (
+        <div style="overflow-x: auto;">
+          <table style="width: 100%; border-collapse: collapse; text-align: left;">
+            <thead>
+              <tr style="border-bottom: 1px solid var(--border-color); color: var(--text-muted); font-size: 0.85rem;">
+                <th style="padding: 0.65rem 0.5rem;">Material</th>
+                <th style="padding: 0.65rem 0.5rem;">Folder</th>
+                <th style="padding: 0.65rem 0.5rem;">Contributor</th>
+                <th style="padding: 0.65rem 0.5rem;">Status</th>
+                <th style="padding: 0.65rem 0.5rem;">Date</th>
+              </tr>
+            </thead>
+            <tbody>
+              {historyList.map(h => (
+                <tr style="border-bottom: 1px solid var(--border-color); font-size: 0.9rem;">
+                  <td style="padding: 0.65rem 0.5rem;">
+                    <a href={h.driveLink} target="_blank" rel="noopener noreferrer">{h.materialName}</a>
+                  </td>
+                  <td style="padding: 0.65rem 0.5rem; color: var(--text-muted);">{getFolderPath(h.targetFolderId)}</td>
+                  <td style="padding: 0.65rem 0.5rem;">{h.contributorName || h.userName || '-'}</td>
+                  <td style="padding: 0.65rem 0.5rem;">
+                    <span class="badge" style={
+                      h.status === 'approved'
+                        ? 'background: rgba(52, 168, 83, 0.15); color: #34a853;'
+                        : 'background: rgba(234, 67, 53, 0.15); color: #ea4335;'
+                    }>
+                      {h.status}
+                    </span>
+                  </td>
+                  <td style="padding: 0.65rem 0.5rem; color: var(--text-muted);">{new Date(h.submittedAt).toLocaleDateString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  </div>
+</Layout>
+
+<style>
+  .contrib-card {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    padding: 1.15rem;
+  }
+  .contrib-fields-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 0.85rem;
+  }
+  .field-lbl {
+    display: block;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 0.3rem;
+  }
+  .field-input {
+    width: 100%;
+    padding: 0.55rem 0.75rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 0.9rem;
+  }
+</style>
+
+<script is:inline>
+  document.querySelectorAll('.toggle-preview-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const card = btn.closest('.contrib-card');
+      const box = card.querySelector('.preview-box');
+      if (box.style.display === 'none') {
+        box.style.display = 'block';
+        if (!box.innerHTML) {
+          const url = btn.dataset.preview;
+          box.innerHTML = `<iframe src="${url}" style="width: 100%; height: 420px; border: 1px solid var(--border-color); border-radius: 8px; background: white;"></iframe>`;
+        }
+        btn.textContent = 'Hide Preview';
+      } else {
+        box.style.display = 'none';
+        btn.textContent = '👁️ Preview';
+      }
+    });
+  });
+
+  async function handleAction(card, action, triggerBtn) {
+    const id = card.dataset.id;
+    const materialName = card.querySelector('.edit-name').value.trim();
+    const contributorName = card.querySelector('.edit-contributor').value.trim();
+    const targetFolderId = card.querySelector('.edit-folder').value;
+
+    if (action === 'approve' && (!materialName || !targetFolderId)) {
+      alert('Please ensure Material Title and Destination Folder are filled before approving.');
+      return;
+    }
+
+    if (action === 'reject' && !confirm('Reject and delete this pending submission?')) {
+      return;
+    }
+
+    const buttons = card.querySelectorAll('button');
+    buttons.forEach(b => b.disabled = true);
+    const originalText = triggerBtn.textContent;
+    triggerBtn.textContent = action === 'approve' ? 'Publishing...' : 'Rejecting...';
+
+    try {
+      const res = await fetch('/api/admin/contributions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, action, materialName, targetFolderId, contributorName })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        alert(data.error || 'Action failed.');
+        buttons.forEach(b => b.disabled = false);
+        triggerBtn.textContent = originalText;
+        return;
+      }
+      card.remove();
+      window.location.reload();
+    } catch {
+      alert('Network error.');
+      buttons.forEach(b => b.disabled = false);
+      triggerBtn.textContent = originalText;
+    }
+  }
+
+  document.querySelectorAll('.approve-btn').forEach(btn => {
+    btn.addEventListener('click', () => handleAction(btn.closest('.contrib-card'), 'approve', btn));
+  });
+  document.querySelectorAll('.reject-btn').forEach(btn => {
+    btn.addEventListener('click', () => handleAction(btn.closest('.contrib-card'), 'reject', btn));
+  });
+</script>
+
